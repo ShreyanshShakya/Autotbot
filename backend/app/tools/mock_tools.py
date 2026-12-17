@@ -120,13 +120,16 @@ class CalculatorTool(BaseTool):
         if len(expression) > self.MAX_EXPRESSION_LENGTH:
             raise ValueError(f"Expression too long (max {self.MAX_EXPRESSION_LENGTH} characters)")
 
-        # Parse the expression into an AST
+        # Parse and bound AST complexity before evaluation.
         try:
             tree = ast.parse(expression, mode="eval")
-        except SyntaxError:
+        except (SyntaxError, ValueError, MemoryError, RecursionError):
             raise ValueError("Invalid expression syntax") from None
 
-        # Evaluate the AST
+        if sum(1 for _ in ast.walk(tree)) > 128:
+            raise ValueError("Expression is too complex")
+
+        # Evaluate the AST. Every intermediate result is checked.
         result = self._eval_node(tree.body)
 
         # Validate result
@@ -139,6 +142,15 @@ class CalculatorTool(BaseTool):
         return float(result)
 
     def _eval_node(self, node: ast.AST) -> float:
+        """Evaluate one node and enforce limits on every intermediate result."""
+        result = self._eval_node_unchecked(node)
+        if not math.isfinite(result):
+            raise ValueError("Intermediate result is not a finite number")
+        if abs(result) > self.MAX_RESULT_MAGNITUDE:
+            raise ValueError("Intermediate result magnitude too large")
+        return result
+
+    def _eval_node_unchecked(self, node: ast.AST) -> float:
         """Recursively evaluate an AST node."""
         if isinstance(node, ast.Constant):
             # Numeric literals
@@ -178,6 +190,8 @@ class CalculatorTool(BaseTool):
             # Function calls
             if not isinstance(node.func, ast.Name):
                 raise ValueError("Only direct function calls are supported")
+            if node.keywords:
+                raise ValueError("Keyword arguments are not supported")
             func_name = node.func.id
             if func_name not in self._FUNCTIONS:
                 raise ValueError(f"Unsupported function: {func_name}")
