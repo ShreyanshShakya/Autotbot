@@ -1,0 +1,70 @@
+"""Data models for agent orchestration results."""
+
+from enum import StrEnum
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+class ExecutionStatus(StrEnum):
+    """Execution status of the agent."""
+
+    COMPLETED = "completed"
+    MAX_ITERATIONS_REACHED = "max_iterations_reached"
+    ERROR = "error"
+    PENDING_APPROVAL = "pending_approval"
+
+
+class ToolExecutionSummary(BaseModel):
+    """Summary of a tool execution."""
+
+    tool_name: str = Field(description="Name of the executed tool")
+    arguments: dict[str, Any] = Field(description="Arguments passed to the tool")
+    success: bool = Field(description="Whether execution succeeded")
+    result_data: Any = Field(default=None, description="Result data if successful")
+    error: str | None = Field(default=None, description="Error message if failed")
+    requires_approval: bool = Field(default=False, description="Whether tool requires approval")
+    approved: bool = Field(default=False, description="Whether tool was approved for execution")
+
+
+class PendingAction(BaseModel):
+    """Represents a pending action requiring approval."""
+
+    tool_name: str = Field(description="Name of the tool requiring approval")
+    arguments: dict[str, Any] = Field(description="Validated arguments for the tool")
+    permission: str = Field(description="Permission level of the tool")
+    approval_requirement: str = Field(description="Approval requirement")
+    reason: str = Field(description="Reason why approval is needed")
+
+
+class AgentResult(BaseModel):
+    """Result of agent execution."""
+
+    final_response: str = Field(description="Final response to the user")
+    status: ExecutionStatus = Field(description="Execution status")
+    iterations: int = Field(description="Number of iterations executed")
+    tool_executions: list[ToolExecutionSummary] = Field(
+        default_factory=list, description="Summaries of tool executions"
+    )
+    pending_actions: list[PendingAction] = Field(
+        default_factory=list, description="Actions requiring approval"
+    )
+    conversation_history: list[dict[str, Any]] = Field(
+        default_factory=list, description="Conversation history for continuation"
+    )
+    error: str | None = Field(default=None, description="Error message if execution failed")
+
+
+class AgentExecutionError(Exception):
+    """Exception for agent execution errors."""
+
+    def __init__(
+        self,
+        message: str,
+        status: ExecutionStatus = ExecutionStatus.ERROR,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status = status
+        self.details = details or {}

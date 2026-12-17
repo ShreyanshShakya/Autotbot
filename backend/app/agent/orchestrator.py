@@ -1,11 +1,28 @@
 """Agent orchestrator for coordinating LLM and tool execution."""
 
+import json
+import logging
 from typing import Any
 
-from app.agent.llm_client import LLMClient, LLMMessage, LLMResponse
+from app.agent.llm_client import LLMClient, LLMMessage
+from app.agent.models import (
+    AgentExecutionError,
+    AgentResult,
+    ExecutionStatus,
+    PendingAction,
+    ToolExecutionSummary,
+)
+from app.agent.system_prompt import get_system_prompt
 from app.core.config import Settings, get_settings
-from app.core.exceptions import ConfigurationError
-from app.tools.registry import get_registry
+from app.core.exceptions import (
+    ConfigurationError,
+    LLMError,
+    ToolNotFoundError,
+)
+from app.tools.base import ToolApproval, ToolPermission, ToolResult
+from app.tools.registry import ToolRegistry
+
+logger = logging.getLogger(__name__)
 
 
 class AgentOrchestrator:
@@ -17,19 +34,24 @@ class AgentOrchestrator:
     - Tool selection
     - Tool execution
     - Execution iteration limits
-
-    This is a placeholder for the full implementation in M1.
     """
 
-    def __init__(self, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        llm_client: LLMClient | None = None,
+        registry: ToolRegistry | None = None,
+        settings: Settings | None = None,
+        max_iterations: int | None = None,
+    ) -> None:
         self._settings = settings or get_settings()
-        self._llm_client = LLMClient(self._settings)
-        self._registry = get_registry()
+        self._llm_client = llm_client or LLMClient(self._settings)
+        self._registry = registry or ToolRegistry()
+        self._max_iterations = max_iterations or self._settings.max_agent_iterations
 
     @property
     def max_iterations(self) -> int:
         """Maximum execution iterations."""
-        return self._settings.max_agent_iterations
+        return self._max_iterations
 
     def is_ready(self) -> bool:
         """Check if orchestrator is ready for execution."""
@@ -37,23 +59,21 @@ class AgentOrchestrator:
 
     async def execute(
         self,
-        instruction: str,
-        context: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
+        user_message: str,
+        conversation_history: list[dict[str, Any]] | None = None,
+    ) -> AgentResult:
         """Execute an agent task from a natural language instruction.
 
-        This is a stub implementation. Full implementation in M1.
-
         Args:
-            instruction: Natural language instruction from user.
-            context: Optional execution context.
+            user_message: Natural language instruction from user.
+            conversation_history: Optional previous conversation history.
 
         Returns:
-            Execution result.
+            AgentResult with execution outcome.
 
         Raises:
-            AgentError: If execution fails.
             ConfigurationError: If LLM not configured.
+            AgentExecutionError: If execution fails unexpectedly.
         """
         if not self.is_ready():
             raise ConfigurationError(
@@ -61,37 +81,392 @@ class AgentOrchestrator:
                 "Set OPENROUTER_API_KEY to enable agent execution."
             )
 
-        # Placeholder for M1 implementation
-        # The full implementation will:
-        # 1. Build conversation with system prompt and user instruction
-        # 2. Loop up to max_iterations:
-        #    a. Send messages to LLM with tool definitions
-        #    b. Parse LLM response for tool calls
-        #    c. Execute approved tools
-        #    d. Append tool results to conversation
-        #    e. Check for completion
-        # 3. Return final result
+        # Validate and sanitize conversation history
+        validated_history = self._validate_conversation_history(conversation_history or [])
 
-        raise NotImplementedError(
-            "Agent orchestration not yet implemented. "
-            "This will be implemented in Milestone 1 (M1)."
-        )
+        # Initialize conversation
+        messages: list[LLMMessage] = [
+            LLMMessage(role="system", content=get_system_prompt()),
+            *validated_history,
+            LLMMessage(role="user", content=user_message),
+        ]
 
-    async def execute_iteration(
-        self,
-        messages: list[LLMMessage],
-    ) -> LLMResponse:
-        """Execute a single agent iteration.
+        tool_executions: list[ToolExecutionSummary] = []
+        pending_actions: list[PendingAction] = []
+        iterations = 0
 
-        Args:
-            messages: Current conversation messages.
+        try:
+            while iterations < self._max_iterations:
+                iterations += 1
+                logger.debug(f"Agent iteration {iterations}/{self._max_iterations}")
+
+                # Send request to LLM
+                response = await self._llm_client.chat_completion_with_tools(messages)
+
+                # If no tool calls, return final response (handles empty content gracefully)
+                if not response.tool_calls:
+                    final_content = response.content or "No response generated."
+                    return AgentResult(
+                        final_response=final_content,
+                        status=ExecutionStatus.COMPLETED,
+                        iterations=iterations,
+                        tool_executions=tool_executions,
+                        pending_actions=pending_actions,
+                        conversation_history=self._messages_to_history(messages),
+                    )
+
+                # Process tool calls
+                assistant_message = LLMMessage(
+                    role="assistant",
+                    content=response.content,
+                    tool_calls=response.tool_calls,
+                )
+                messages.append(assistant_message)
+
+                # Execute each tool call
+                for tool_call in response.tool_calls:
+                    tool_call_id = tool_call.get("id", f"call_{iterations}_{len(tool_executions)}")
+                    tool_result, execution_summary, pending_action = await self._process_tool_call(
+                        tool_call
+                    )
+
+                    tool_executions.append(execution_summary)
+
+                    if pending_action:
+                        pending_actions.append(pending_action)
+                        # Add a tool response indicating pending approval
+                        tool_response = LLMMessage(
+                            role="tool",
+                            tool_call_id=tool_call_id,
+                            content=json.dumps(
+                                {
+                                    "status": "pending_approval",
+                                    "message": pending_action.reason,
+                                    "tool_name": pending_action.tool_name,
+                                }
+                            ),
+                        )
+                        messages.append(tool_response)
+                    else:
+                        # Add tool result to conversation
+                        tool_response = LLMMessage(
+                            role="tool",
+                            tool_call_id=tool_call_id,
+                            content=json.dumps(
+                                {
+                                    "success": tool_result.success,
+                                    "data": tool_result.data,
+                                    "error": tool_result.error,
+                                }
+                            ),
+                        )
+                        messages.append(tool_response)
+
+            # Max iterations reached
+            return AgentResult(
+                final_response=(
+                    "Maximum iterations reached. The task may be incomplete. "
+                    f"Executed {iterations} iterations."
+                ),
+                status=ExecutionStatus.MAX_ITERATIONS_REACHED,
+                iterations=iterations,
+                tool_executions=tool_executions,
+                pending_actions=pending_actions,
+                conversation_history=self._messages_to_history(messages),
+            )
+
+        except AgentExecutionError:
+            raise
+        except LLMError as e:
+            raise AgentExecutionError(
+                f"LLM communication failed: {e}",
+                status=ExecutionStatus.ERROR,
+                details={"iterations": iterations, "error_type": "LLMError"},
+            ) from e
+        except Exception as e:
+            logger.exception("Unexpected error during agent execution")
+            raise AgentExecutionError(
+                f"Agent execution failed: {e}",
+                status=ExecutionStatus.ERROR,
+                details={"iterations": iterations, "error_type": type(e).__name__},
+            ) from e
+
+    async def _process_tool_call(
+        self, tool_call: dict[str, Any]
+    ) -> tuple[Any, ToolExecutionSummary, PendingAction | None]:
+        """Process a single tool call from the LLM.
 
         Returns:
-            LLM response.
+            Tuple of (ToolResult, ToolExecutionSummary, PendingAction|None)
         """
-        return await self._llm_client.chat_completion_with_tools(messages)
+        tool_call_id = tool_call.get("id")
+        if not tool_call_id:
+            error_result = ToolResult(
+                success=False,
+                error="Tool call missing required 'id' field",
+            )
+            return (
+                error_result,
+                ToolExecutionSummary(
+                    tool_name="unknown",
+                    arguments={},
+                    success=False,
+                    error="Tool call missing required 'id' field",
+                ),
+                None,
+            )
+
+        function = tool_call.get("function")
+        if not function:
+            error_result = ToolResult(
+                success=False,
+                error="Tool call missing required 'function' field",
+            )
+            return (
+                error_result,
+                ToolExecutionSummary(
+                    tool_name="unknown",
+                    arguments={},
+                    success=False,
+                    error="Tool call missing required 'function' field",
+                ),
+                None,
+            )
+
+        tool_name = function.get("name")
+        if not tool_name:
+            error_result = ToolResult(
+                success=False,
+                error="Tool call missing required 'name' field",
+            )
+            return (
+                error_result,
+                ToolExecutionSummary(
+                    tool_name="unknown",
+                    arguments={},
+                    success=False,
+                    error="Tool call missing required 'name' field",
+                ),
+                None,
+            )
+
+        arguments_str = function.get("arguments", "{}")
+        try:
+            if isinstance(arguments_str, str):
+                arguments = json.loads(arguments_str)
+            else:
+                arguments = arguments_str
+        except json.JSONDecodeError as e:
+            error_result = ToolResult(
+                success=False,
+                error=f"Invalid JSON arguments: {e}",
+            )
+            return (
+                error_result,
+                ToolExecutionSummary(
+                    tool_name=tool_name,
+                    arguments={},
+                    success=False,
+                    error=f"Invalid JSON arguments: {e}",
+                ),
+                None,
+            )
+
+        # Retrieve tool from registry
+        try:
+            tool = self._registry.get(tool_name)
+        except ToolNotFoundError:
+            error_result = ToolResult(
+                success=False,
+                error=f"Unknown tool: '{tool_name}'",
+            )
+            return (
+                error_result,
+                ToolExecutionSummary(
+                    tool_name=tool_name,
+                    arguments=arguments,
+                    success=False,
+                    error=f"Unknown tool: '{tool_name}'",
+                ),
+                None,
+            )
+
+        # Validate arguments
+        try:
+            validated_args = tool.validate_arguments(arguments)
+        except ValueError as e:
+            error_result = ToolResult(
+                success=False,
+                error=f"Argument validation failed: {e}",
+            )
+            return (
+                error_result,
+                ToolExecutionSummary(
+                    tool_name=tool_name,
+                    arguments=arguments,
+                    success=False,
+                    error=f"Argument validation failed: {e}",
+                ),
+                None,
+            )
+
+        # Check permission and approval
+        permission = tool.permission
+        approval = tool.approval
+
+        # Determine if tool can execute automatically
+        can_execute, pending_action = self._check_execution_permission(
+            tool_name, permission, approval, validated_args
+        )
+
+        if not can_execute:
+            error_msg = (
+                f"Tool '{tool_name}' requires human approval "
+                f"(permission: {permission.value}, approval: {approval.value})"
+            )
+            error_result = ToolResult(
+                success=False,
+                error=error_msg,
+            )
+            return (
+                error_result,
+                ToolExecutionSummary(
+                    tool_name=tool_name,
+                    arguments=validated_args,
+                    success=False,
+                    error=error_result.error,
+                    requires_approval=True,
+                    approved=False,
+                ),
+                pending_action,
+            )
+
+        # Execute the tool
+        try:
+            tool_result = await tool.execute(validated_args)
+        except Exception as e:
+            logger.exception(f"Tool execution failed for '{tool_name}'")
+            error_result = ToolResult(
+                success=False,
+                error=f"Tool execution failed: {type(e).__name__}",
+            )
+            return (
+                error_result,
+                ToolExecutionSummary(
+                    tool_name=tool_name,
+                    arguments=validated_args,
+                    success=False,
+                    error=f"Tool execution failed: {type(e).__name__}",
+                ),
+                None,
+            )
+
+        execution_summary = ToolExecutionSummary(
+            tool_name=tool_name,
+            arguments=validated_args,
+            success=tool_result.success,
+            result_data=tool_result.data,
+            error=tool_result.error,
+            requires_approval=False,
+            approved=True,
+        )
+
+        return tool_result, execution_summary, None
+
+    def _check_execution_permission(
+        self,
+        tool_name: str,
+        permission: ToolPermission,
+        approval: ToolApproval,
+        arguments: dict[str, Any],
+    ) -> tuple[bool, PendingAction | None]:
+        """Check if a tool can be executed based on permission and approval.
+
+        Returns:
+            Tuple of (can_execute, pending_action_if_any)
+        """
+        # Conservative policy for M1.1:
+        # Only READ + NONE tools execute automatically
+        # Everything else requires human approval
+
+        if permission == ToolPermission.READ and approval == ToolApproval.NONE:
+            return True, None
+
+        # All other combinations require approval
+        pending_action = PendingAction(
+            tool_name=tool_name,
+            arguments=arguments,
+            permission=permission.value,
+            approval_requirement=approval.value,
+            reason=(
+                f"Tool '{tool_name}' requires human approval. "
+                f"Permission: {permission.value}, Approval: {approval.value}. "
+                "Approval functionality will be implemented in the next milestone."
+            ),
+        )
+        return False, pending_action
+
+    def _validate_conversation_history(self, history: list[dict[str, Any]]) -> list[LLMMessage]:
+        """Validate and sanitize conversation history.
+
+        Prevents injection of system messages or other privileged content.
+        """
+        validated: list[LLMMessage] = []
+
+        for msg in history:
+            # Only allow user and assistant messages from history
+            role = msg.get("role")
+            if role not in ("user", "assistant"):
+                logger.warning(f"Skipping message with invalid role: {role}")
+                continue
+
+            content = msg.get("content")
+            tool_calls = msg.get("tool_calls")
+            tool_call_id = msg.get("tool_call_id")
+            name = msg.get("name")
+
+            # For assistant messages with tool_calls, preserve them
+            validated.append(
+                LLMMessage(
+                    role=role,
+                    content=content,
+                    tool_calls=tool_calls,
+                    tool_call_id=tool_call_id,
+                    name=name,
+                )
+            )
+
+        return validated
+
+    def _messages_to_history(self, messages: list[LLMMessage]) -> list[dict[str, Any]]:
+        """Convert LLMMessage list to serializable history format."""
+        history: list[dict[str, Any]] = []
+        for msg in messages:
+            # Skip system message in returned history
+            if msg.role == "system":
+                continue
+            history.append(
+                {
+                    "role": msg.role,
+                    "content": msg.content,
+                    "tool_calls": msg.tool_calls,
+                    "tool_call_id": msg.tool_call_id,
+                    "name": msg.name,
+                }
+            )
+        return history
 
 
-def get_orchestrator(settings: Settings | None = None) -> AgentOrchestrator:
+def get_orchestrator(
+    llm_client: LLMClient | None = None,
+    registry: ToolRegistry | None = None,
+    settings: Settings | None = None,
+    max_iterations: int | None = None,
+) -> AgentOrchestrator:
     """Get an agent orchestrator instance."""
-    return AgentOrchestrator(settings)
+    return AgentOrchestrator(
+        llm_client=llm_client,
+        registry=registry,
+        settings=settings,
+        max_iterations=max_iterations,
+    )

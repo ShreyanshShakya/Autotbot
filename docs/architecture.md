@@ -106,12 +106,13 @@ Autobot follows a modular, layered architecture that separates concerns between 
 - Function calling support with tool definitions
 - Credential validation and error handling
 
-### `app/agent/orchestrator.py` — Agent Orchestration (M1)
+### `app/agent/orchestrator.py` — Agent Orchestration (M1.1)
 - `AgentOrchestrator` — Coordinates execution loop
 - Conversation management
 - Iteration limiting
 - Tool execution delegation
-- **Status: Interface defined, implementation in M1**
+- Permission enforcement and approval gating
+- **Status: ✅ Implemented in M1.1**
 
 ### `app/tools/base.py` — Tool Interface
 - `BaseTool` — Abstract base class for all tools
@@ -128,7 +129,13 @@ Autobot follows a modular, layered architecture that separates concerns between 
 - Schema and LLM function generation
 - Global registry singleton with test override
 
-## Planned Agent Execution Flow (M1)
+### `app/tools/mock_tools.py` — Mock Tools (M1.1)
+- `CalculatorTool` — Safe arithmetic evaluation (READ, NONE approval)
+- `SystemInfoTool` — Application information retrieval (READ, NONE approval)
+- `CreateNoteTool` — Note creation simulation (WRITE, HUMAN approval)
+- Used for testing and demonstration of agent orchestration
+
+## Agent Execution Flow (M1.1 Implemented)
 
 ```
 User Instruction
@@ -313,16 +320,27 @@ The `ToolRegistry` is the central authority for tool management:
 | Config | `config.py` | ✅ Implemented |
 | Exceptions | `exceptions.py` | ✅ Implemented |
 | LLM Client | `llm_client.py` | ✅ Implemented |
-| Orchestrator | `orchestrator.py` | 🔄 Interface only (M1) |
+| Orchestrator | `orchestrator.py` | ✅ M1.1 Implemented |
+| Models | `models.py` | ✅ M1.1 Implemented |
+| System Prompt | `system_prompt.py` | ✅ M1.1 Implemented |
 | Tool Base | `base.py` | ✅ Implemented |
 | Tool Registry | `registry.py` | ✅ Implemented |
+| Mock Tools | `mock_tools.py` | ✅ M1.1 Implemented |
 | Sheets Tool | - | 🔄 Planned (M2) |
 | Gmail Tool | - | 🔄 Planned (M2) |
 | Calendar Tool | - | 🔄 Planned (M2) |
 | Auth Manager | - | 🔄 Planned (M2) |
-| Approval Engine | - | 🔄 Planned (M1) |
-| Audit Logging | - | 🔄 Planned (M1) |
+| Approval Engine | - | 🔄 Planned (M1.2) |
+| Audit Logging | - | 🔄 Planned (M1.2) |
 
 ---
 
-**Note:** This document describes the target architecture. Items marked 🔄 are not yet implemented. The current codebase implements the foundation (configuration, API, tool infrastructure, LLM client) but not the agent execution loop or Google integrations.
+**Note:** This document describes the architecture as of M1.1. The following components are implemented:
+
+- ✅ Foundation: Configuration, API, tool infrastructure, LLM client
+- ✅ M1.1: Agent orchestration loop, conversation management, permission enforcement, mock tools
+- 🔄 M1.2 (Planned): Human approval workflow, audit logging, persistent conversations
+- 🔄 M2 (Planned): Google Workspace integrations (Sheets, Gmail, Calendar)
+- 🔄 M3+ (Future): Frontend, production hardening, multi-tenancy
+
+The agent execution loop is functional with mocked tools and enforces application-level permissions. Google integrations are not yet implemented.

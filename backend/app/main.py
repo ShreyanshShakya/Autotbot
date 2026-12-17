@@ -1,7 +1,7 @@
 """Autobot FastAPI application entry point."""
 
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
 
 from fastapi import FastAPI
 
@@ -18,11 +18,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     print(f"Environment: {settings.app_env}")
     print(f"Debug mode: {settings.debug}")
 
-    # Initialize tool registry (tools will be registered in M1)
+    # Initialize tool registry and register mock tools
+    from app.tools.mock_tools import CalculatorTool, CreateNoteTool, SystemInfoTool
     from app.tools.registry import get_registry
 
     registry = get_registry()
-    print(f"Tool registry initialized with {len(registry.list_tools())} tools")
+    registry.clear()  # Clear any existing tools (e.g., from tests)
+    registry.register(CalculatorTool())
+    registry.register(SystemInfoTool())
+    registry.register(CreateNoteTool())
+    tools = registry.list_tools()
+    print(f"Tool registry initialized with {len(tools)} tools: {tools}")
 
     yield
 

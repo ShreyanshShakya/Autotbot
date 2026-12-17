@@ -13,16 +13,18 @@ Modern knowledge workers spend significant time on repetitive workspace operatio
 
 These tasks require context switching between applications and manual data manipulation. An AI agent that can understand natural language instructions, select appropriate tools, and execute authorized actions can dramatically reduce this friction.
 
-## Key Capabilities (Planned)
+## Key Capabilities
 
 | Capability | Description | Status |
 |------------|-------------|--------|
-| **Natural Language Understanding** | Parse user instructions into actionable plans | 🔄 Planned |
-| **Google Sheets Integration** | Read spreadsheet data, query ranges | 🔄 Planned |
-| **Gmail Integration** | Create email drafts, send with approval | 🔄 Planned |
-| **Google Calendar Integration** | Create events, check availability | 🔄 Planned |
+| **Natural Language Understanding** | Parse user instructions into actionable plans | ✅ M1.1 Implemented |
+| **Google Sheets Integration** | Read spreadsheet data, query ranges | 🔄 Planned (M2) |
+| **Gmail Integration** | Create email drafts, send with approval | 🔄 Planned (M2) |
+| **Google Calendar Integration** | Create events, check availability | 🔄 Planned (M2) |
 | **Tool-Calling Architecture** | Extensible tool system with permissions | ✅ Implemented |
-| **Human Approval Gates** | Explicit authorization for write operations | 🔄 Planned |
+| **Agent Orchestration Loop** | Multi-step tool calling with iteration limits | ✅ M1.1 Implemented |
+| **Permission Enforcement** | READ/WRITE/ADMIN classification with approval gates | ✅ M1.1 Implemented |
+| **Human Approval Gates** | Explicit authorization for write operations | 🔄 Planned (M1.2) |
 | **Audit Logging** | Track all agent actions for compliance | 🔄 Planned |
 | **Secure Credential Management** | Environment-based secrets, no hardcoding | ✅ Implemented |
 
@@ -97,13 +99,16 @@ Autobot/
 │   │   │
 │   │   ├── agent/
 │   │   │   ├── __init__.py
-│   │   │   ├── orchestrator.py     # Agent execution loop (M1)
-│   │   │   └── llm_client.py       # OpenRouter integration
+│   │   │   ├── orchestrator.py     # Agent execution loop (M1.1)
+│   │   │   ├── llm_client.py       # OpenRouter integration
+│   │   │   ├── models.py           # Execution result models
+│   │   │   └── system_prompt.py    # System prompt definition
 │   │   │
 │   │   ├── tools/
 │   │   │   ├── __init__.py
 │   │   │   ├── base.py             # Abstract tool interface
-│   │   │   └── registry.py         # Tool registration & lookup
+│   │   │   ├── registry.py         # Tool registration & lookup
+│   │   │   └── mock_tools.py       # Mock tools for testing (M1.1)
 │   │   │
 │   │   └── core/
 │   │       ├── __init__.py
@@ -115,7 +120,8 @@ Autobot/
 │       ├── conftest.py             # Pytest fixtures
 │       ├── test_config.py          # Configuration tests
 │       ├── test_health.py          # Health endpoint tests
-│       └── test_tools.py           # Tool registry tests
+│       ├── test_tools.py           # Tool registry tests
+│       └── test_orchestrator.py    # Agent orchestration tests (M1.1)
 │
 ├── docs/
 │   └── architecture.md             # Detailed architecture docs
@@ -263,24 +269,32 @@ mypy backend/app
 | Tool Base Interface | ✅ Complete | Abstract `BaseTool` with schema, permissions, approval |
 | Tool Registry | ✅ Complete | Registration, lookup, LLM function generation |
 | LLM Client | ✅ Complete | OpenRouter integration with function calling |
-| Agent Orchestrator | 🔄 Stub | Interface defined, execution loop in M1 |
+| Agent Orchestrator | ✅ M1.1 Complete | Full execution loop, conversation management, iteration limits |
+| System Prompt | ✅ M1.1 Complete | Security-focused prompt with tool calling protocol |
+| Permission Enforcement | ✅ M1.1 Complete | READ/WRITE/ADMIN + NONE/HUMAN/AUTO with conservative policy |
+| Mock Tools | ✅ M1.1 Complete | Calculator, System Info, Create Note (simulated) |
 | Google Sheets Integration | 🔄 Planned | M2 |
 | Gmail Integration | 🔄 Planned | M2 |
 | Google Calendar Integration | 🔄 Planned | M2 |
-| Approval Engine | 🔄 Planned | M1 |
-| Unit Tests | ✅ Complete | Config, health, tools (100% passing) |
+| Approval Engine | 🔄 Planned | M1.2 |
+| Unit Tests | ✅ Complete | 70 tests passing (config, health, tools, orchestrator) |
 | Linting (Ruff) | ✅ Passing | Zero errors |
 | Type Checking (Mypy) | ✅ Passing | Strict mode |
 | Docker Build | ✅ Complete | Multi-stage, non-root user |
 | Documentation | ✅ Complete | README + architecture.md |
 
-## Next Steps (Milestone 1)
+## Next Steps (Milestone 1.2)
 
-1. Implement agent orchestration loop in `agent/orchestrator.py`
-2. Add approval engine for write operations
-3. Create system prompt and conversation management
-4. Implement tool execution with permission checking
-5. Add audit logging
+1. Implement human approval workflow for pending actions
+2. Add audit logging for all agent actions
+3. Add persistent conversation storage
+4. Implement rate limiting and cost tracking
+
+## Future Milestones
+
+- **M2**: Google Workspace integrations (Sheets, Gmail, Calendar)
+- **M3**: Streamlit frontend and user management
+- **M4**: Production hardening (monitoring, scaling, multi-tenancy)
 
 ## License
 
