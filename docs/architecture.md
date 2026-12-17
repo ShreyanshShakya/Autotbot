@@ -1,0 +1,328 @@
+# Autobot Architecture Documentation
+
+## High-Level Architecture
+
+Autobot follows a modular, layered architecture that separates concerns between API, agent orchestration, LLM integration, tool management, and external service integrations.
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                           CLIENT LAYER                                  │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐   │
+│  │   Streamlit │  │   REST API  │  │   Webhooks  │  │   CLI       │   │
+│  │   Frontend  │  │   Clients   │  │   (Future)  │  │   (Future)  │   │
+│  └──────┬──────┘  └──────┬──────┘  └──────┬──────┘  └──────┬──────┘   │
+└─────────┼────────────────┼────────────────┼────────────────┼──────────┘
+          │                │                │                │
+          ▼                ▼                ▼                ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                           API LAYER (FastAPI)                           │
+│  ┌─────────────────────────────────────────────────────────────────┐   │
+│  │  Routes: /api/v1/health  |  /api/v1/agent  |  /api/v1/tools    │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+│  ┌─────────────────────────────────────────────────────────────────┐   │
+│  │  Middleware: CORS, Request Logging, Error Handling (Future)    │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+└────────────────────────────────┬──────────────────────────────────────┘
+                                 │
+                                 ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                         AGENT ORCHESTRATION LAYER                       │
+│  ┌──────────────────────┐  ┌──────────────────────────────────────┐   │
+│  │   AgentOrchestrator  │  │         Approval Engine (M1)         │   │
+│  │   (M1 Implementation)│  │  • Permission validation             │   │
+│  │  • Conversation mgmt │  │  • Human approval workflows          │   │
+│  │  • Iteration control │  │  • Audit logging                     │   │
+│  │  • Tool execution    │  │  • Rate limiting                     │   │
+│  └──────────┬───────────┘  └──────────────────────────────────────┘   │
+└─────────────┼─────────────────────────────────────────────────────────┘
+              │
+              ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                         LLM INTEGRATION LAYER                           │
+│  ┌─────────────────────────────────────────────────────────────────┐   │
+│  │                      LLMClient                                  │   │
+│  │  • OpenRouter API communication                                 │   │
+│  │  • Function calling / tool definitions                          │   │
+│  │  • Conversation formatting                                      │   │
+│  │  • Response parsing                                             │   │
+│  │  • Retry logic & error handling                                 │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+└────────────────────────────────┬──────────────────────────────────────┘
+                                 │
+              ┌──────────────────┼──────────────────┐
+              ▼                  ▼                  ▼
+┌─────────────────────┐ ┌─────────────────┐ ┌─────────────────┐
+│   TOOL REGISTRY     │ │  CONFIGURATION  │ │   EXCEPTIONS    │
+│  (tools/registry.py)│ │  (core/config.py)│ │(core/exceptions)│
+│  • Registration     │ │  • Settings     │ │  • Hierarchy    │
+│  • Lookup           │ │  • Validation   │ │  • Context      │
+│  • LLM schemas      │ │  • Injection    │ │  • Serialization│
+└─────────────────────┘ └─────────────────┘ └─────────────────┘
+              │
+              ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                         TOOL IMPLEMENTATION LAYER                       │
+│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐        │
+│  │ Google Sheets   │  │ Gmail Tool      │  │ Google Calendar │        │
+│  │ Tool (M2)       │  │ (M2)            │  │ Tool (M2)       │        │
+│  └────────┬────────┘  └────────┬────────┘  └────────┬────────┘        │
+│           │                    │                    │                 │
+│           ▼                    ▼                    ▼                 │
+│  ┌─────────────────────────────────────────────────────────────────┐  │
+│  │                    EXTERNAL API CLIENTS                         │  │
+│  │  • Google Sheets API v4    • Gmail API       • Calendar API    │  │
+│  │  • OAuth 2.0 / Service Acct  • OAuth 2.0       • OAuth 2.0     │  │
+│  └─────────────────────────────────────────────────────────────────┘  │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+## Module Responsibilities
+
+### `app/main.py` — Application Entry Point
+- FastAPI application factory
+- Lifespan management (startup/shutdown)
+- Router registration
+- Uvicorn entry point
+
+### `app/core/config.py` — Configuration Management
+- Pydantic Settings for type-safe configuration
+- Environment variable loading with `.env` support
+- Validation of critical settings
+- Injectable settings for testing
+
+### `app/core/exceptions.py` — Exception Hierarchy
+- `AutobotError` base class with structured details
+- Domain-specific exceptions: `ConfigurationError`, `ToolError`, `AgentError`, `LLMError`, `ValidationError`, `ApprovalRequiredError`
+- Tool-specific exceptions: `ToolNotFoundError`, `ToolRegistrationError`
+
+### `app/api/routes/health.py` — Health Endpoint
+- `GET /api/v1/health` — Service health check
+- Returns service status and name
+- No authentication required
+
+### `app/agent/llm_client.py` — LLM Integration
+- `LLMClient` — AsyncOpenAI wrapper for OpenRouter
+- `LLMMessage` / `LLMResponse` — Structured conversation types
+- Function calling support with tool definitions
+- Credential validation and error handling
+
+### `app/agent/orchestrator.py` — Agent Orchestration (M1)
+- `AgentOrchestrator` — Coordinates execution loop
+- Conversation management
+- Iteration limiting
+- Tool execution delegation
+- **Status: Interface defined, implementation in M1**
+
+### `app/tools/base.py` — Tool Interface
+- `BaseTool` — Abstract base class for all tools
+- `ToolSchema` / `ToolArgumentSchema` — Structured tool definitions
+- `ToolPermission` — READ/WRITE/ADMIN classification
+- `ToolApproval` — NONE/HUMAN/AUTO approval requirements
+- `ToolResult` — Standardized execution results
+- `to_llm_function()` — OpenAI function calling format conversion
+
+### `app/tools/registry.py` — Tool Registry
+- `ToolRegistry` — Centralized tool management
+- Registration with duplicate prevention
+- Lookup by name with meaningful errors
+- Schema and LLM function generation
+- Global registry singleton with test override
+
+## Planned Agent Execution Flow (M1)
+
+```
+User Instruction
+      │
+      ▼
+┌─────────────────────────────────────────────────────────────┐
+│ 1. BUILD CONVERSATION                                       │
+│    • System prompt (capabilities, constraints, safety)      │
+│    • User instruction + context                             │
+│    • Tool definitions from registry                         │
+└─────────────────────────────────────────────────────────────┘
+      │
+      ▼
+┌─────────────────────────────────────────────────────────────┐
+│ 2. LLM REQUEST (with tools)                                 │
+│    • Send to OpenRouter via LLMClient                       │
+│    • Include all registered tool definitions                │
+│    • tool_choice="auto"                                     │
+└─────────────────────────────────────────────────────────────┘
+      │
+      ▼
+┌─────────────────────────────────────────────────────────────┐
+│ 3. PARSE RESPONSE                                           │
+│    • If tool_calls: proceed to step 4                       │
+│    If final answer: return to user                          │
+└─────────────────────────────────────────────────────────────┘
+      │
+      ▼
+┌─────────────────────────────────────────────────────────────┐
+│ 4. VALIDATE TOOL CALLS                                      │
+│    • Check tool exists in registry                          │
+│    • Validate arguments against schema                      │
+│    • Check permission level                                 │
+│    • Determine approval requirement                         │
+└─────────────────────────────────────────────────────────────┘
+      │
+      ▼
+┌─────────────────────────────────────────────────────────────┐
+│ 5. APPROVAL GATE (if required)                              │
+│    • READ tools: auto-approve                               │
+│    • WRITE tools: request human approval                    │
+│    • ADMIN tools: require elevated approval                 │
+│    • Log approval decision                                  │
+└─────────────────────────────────────────────────────────────┘
+      │
+      ▼
+┌─────────────────────────────────────────────────────────────┐
+│ 6. EXECUTE TOOL                                             │
+│    • Call tool.execute(validated_arguments)                 │
+│    • Handle success/error                                   │
+│    • Capture result                                         │
+└─────────────────────────────────────────────────────────────┘
+      │
+      ▼
+┌─────────────────────────────────────────────────────────────┐
+│ 7. UPDATE CONVERSATION                                      │
+│    • Append tool result as tool message                     │
+│    • Increment iteration counter                            │
+│    • Check max_iterations                                   │
+└─────────────────────────────────────────────────────────────┘
+      │
+      ▼
+┌─────────────────────────────────────────────────────────────┐
+│ 8. LOOP OR COMPLETE                                         │
+│    • If iterations < max: return to step 2                  │
+│    • If complete: format final response                     │
+│    • If max reached: return partial result + warning        │
+└─────────────────────────────────────────────────────────────┘
+```
+
+## Tool Registry Responsibilities
+
+The `ToolRegistry` is the central authority for tool management:
+
+| Responsibility | Implementation |
+|----------------|----------------|
+| **Registration** | `register(tool)` / `register_factory(fn)` with duplicate prevention |
+| **Lookup** | `get(name)` → `BaseTool` or `ToolNotFoundError` |
+| **Discovery** | `list_tools()` → sorted names, `has_tool(name)` → bool |
+| **Schema Access** | `get_schema(name)` → `ToolSchema`, `get_all_schemas()` → list |
+| **LLM Integration** | `get_llm_functions()` → OpenAI function calling format |
+| **Lifecycle** | `unregister(name)`, `clear()` for testing |
+| **Global Access** | `get_registry()` singleton, `set_registry()` for test injection |
+
+**Security Guarantees:**
+- Registry never executes arbitrary functions
+- All tools must inherit `BaseTool` with explicit schemas
+- Permissions and approval requirements declared at registration
+- No dynamic code evaluation or `eval()`/`exec()`
+
+## Security Boundaries
+
+### Credential Management
+```
+┌────────────────────────────────────────────────────────────┐
+│                    SECRET BOUNDARIES                       │
+├────────────────────────────────────────────────────────────┤
+│  .env file (gitignored)                                    │
+│       │                                                    │
+│       ▼                                                    │
+│  Pydantic Settings (validated, typed)                     │
+│       │                                                    │
+│       ├──► API Server (host, port, debug)                 │
+│       ├──► LLM Client (OpenRouter key, model, base URL)   │
+│       └──► Agent Config (iterations, temperature)         │
+│                                                            │
+│  NEVER exposed to:                                         │
+│  • LLM prompts or responses                               │
+│  • Logs or error messages                                 │
+│  • API responses                                          │
+│  • Tool execution contexts                                │
+└────────────────────────────────────────────────────────────┘
+```
+
+### Permission Model
+
+| Permission | Description | Example Tools | Approval |
+|------------|-------------|---------------|----------|
+| `READ` | Read-only operations, no side effects | Sheets read, Calendar list | `NONE` (auto) |
+| `WRITE` | State-changing operations | Gmail draft, Calendar create | `HUMAN` (required) |
+| `ADMIN` | Destructive or privileged operations | Delete, bulk operations | `HUMAN` (elevated) |
+
+### Execution Boundaries
+
+1. **LLM cannot execute code** — Only proposes structured tool calls
+2. **Application validates all inputs** — Schema validation before execution
+3. **Application controls execution** — Orchestrator calls `tool.execute()`
+4. **Credentials isolated** — Tools receive only necessary auth tokens
+5. **Audit trail** — All tool executions logged with user, tool, args, result
+
+## Future Google Workspace Integrations (M2)
+
+### Google Sheets Tool
+- **Capabilities**: Read spreadsheet values, get sheet metadata, query ranges
+- **Permission**: `READ`
+- **Approval**: `NONE`
+- **Auth**: OAuth 2.0 user credentials or Service Account
+- **API**: Google Sheets API v4 (`spreadsheets.values.get`, `spreadsheets.get`)
+
+### Gmail Tool
+- **Capabilities**: Create drafts, send messages (with approval), list messages
+- **Permission**: `WRITE` (create/send), `READ` (list)
+- **Approval**: `HUMAN` for send, `NONE` for draft creation
+- **Auth**: OAuth 2.0 user credentials
+- **API**: Gmail API (`users.messages.create`, `users.drafts.create`, `users.messages.send`)
+
+### Google Calendar Tool
+- **Capabilities**: Create events, check availability, list calendars
+- **Permission**: `WRITE` (create), `READ` (list, freebusy)
+- **Approval**: `HUMAN` for create, `NONE` for read
+- **Auth**: OAuth 2.0 user credentials or Service Account
+- **API**: Calendar API v3 (`events.insert`, `freebusy.query`, `calendarList.list`)
+
+### Integration Architecture
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    GOOGLE WORKSPACE LAYER                   │
+├─────────────────────────────────────────────────────────────┤
+│  ┌─────────────────────────────────────────────────────┐   │
+│  │              GoogleAuthManager (M2)                 │   │
+│  │  • OAuth 2.0 flow management                        │   │
+│  │  • Token refresh & storage                          │   │
+│  │  • Service Account support                          │   │
+│  │  • Scopes per service                               │   │
+│  └─────────────────────────────────────────────────────┘   │
+│                            │                                │
+│         ┌──────────────────┼──────────────────┐             │
+│         ▼                  ▼                  ▼             │
+│  ┌─────────────┐    ┌─────────────┐    ┌─────────────┐     │
+│  │SheetsClient │    │ GmailClient │    │CalendarClient│     │
+│  │(httpx/Async)│    │(httpx/Async)│    │(httpx/Async) │     │
+│  └─────────────┘    └─────────────┘    └─────────────┘     │
+└─────────────────────────────────────────────────────────────┘
+```
+
+## Implementation Status
+
+| Layer | Module | Status |
+|-------|--------|--------|
+| API | `main.py`, `health.py` | ✅ Implemented |
+| Config | `config.py` | ✅ Implemented |
+| Exceptions | `exceptions.py` | ✅ Implemented |
+| LLM Client | `llm_client.py` | ✅ Implemented |
+| Orchestrator | `orchestrator.py` | 🔄 Interface only (M1) |
+| Tool Base | `base.py` | ✅ Implemented |
+| Tool Registry | `registry.py` | ✅ Implemented |
+| Sheets Tool | - | 🔄 Planned (M2) |
+| Gmail Tool | - | 🔄 Planned (M2) |
+| Calendar Tool | - | 🔄 Planned (M2) |
+| Auth Manager | - | 🔄 Planned (M2) |
+| Approval Engine | - | 🔄 Planned (M1) |
+| Audit Logging | - | 🔄 Planned (M1) |
+
+---
+
+**Note:** This document describes the target architecture. Items marked 🔄 are not yet implemented. The current codebase implements the foundation (configuration, API, tool infrastructure, LLM client) but not the agent execution loop or Google integrations.

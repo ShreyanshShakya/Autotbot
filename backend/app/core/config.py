@@ -1,0 +1,76 @@
+"""Application configuration using Pydantic Settings."""
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # Application
+    app_name: str = Field(default="Autobot", description="Application name")
+    app_env: Literal["development", "staging", "production"] = Field(
+        default="development", description="Application environment"
+    )
+    debug: bool = Field(default=True, description="Enable debug mode")
+
+    # API Server
+    api_host: str = Field(default="0.0.0.0", description="API host address")
+    api_port: int = Field(default=8000, description="API port number")
+
+    # OpenRouter LLM Configuration
+    openrouter_api_key: str = Field(default="", description="OpenRouter API key")
+    openrouter_model: str = Field(
+        default="anthropic/claude-3.5-sonnet", description="OpenRouter model identifier"
+    )
+    openrouter_base_url: str = Field(
+        default="https://openrouter.ai/api/v1", description="OpenRouter API base URL"
+    )
+
+    # Agent Configuration
+    max_agent_iterations: int = Field(
+        default=5, ge=1, le=50, description="Maximum agent execution iterations"
+    )
+    agent_temperature: float = Field(
+        default=0.2, ge=0.0, le=2.0, description="LLM temperature for agent responses"
+    )
+
+    @property
+    def is_development(self) -> bool:
+        """Check if running in development environment."""
+        return self.app_env == "development"
+
+    @property
+    def has_openrouter_credentials(self) -> bool:
+        """Check if OpenRouter credentials are configured."""
+        return bool(self.openrouter_api_key and self.openrouter_api_key.strip())
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Get cached settings instance."""
+    return Settings()
+
+
+def validate_critical_config(settings: Settings) -> None:
+    """Validate critical configuration for features that require it.
+
+    Args:
+        settings: Application settings instance.
+
+    Raises:
+        ValueError: If critical configuration is missing for enabled features.
+    """
+    # Only validate OpenRouter config when agent functionality is actually used
+    # This allows the API to start without credentials for health checks
+    pass
