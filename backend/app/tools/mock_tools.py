@@ -154,6 +154,8 @@ class CalculatorTool(BaseTool):
         """Recursively evaluate an AST node."""
         if isinstance(node, ast.Constant):
             # Numeric literals
+            if isinstance(node.value, bool):
+                raise ValueError("Boolean literals are not supported")
             if isinstance(node.value, int | float):
                 return float(node.value)
             raise ValueError(f"Unsupported constant type: {type(node.value).__name__}")
