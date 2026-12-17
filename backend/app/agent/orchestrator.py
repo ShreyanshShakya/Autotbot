@@ -91,6 +91,9 @@ class AgentOrchestrator:
             LLMMessage(role="user", content=user_message),
         ]
 
+        # Get tool definitions from injected registry
+        tool_definitions = self._registry.get_llm_functions()
+
         tool_executions: list[ToolExecutionSummary] = []
         pending_actions: list[PendingAction] = []
         iterations = 0
@@ -100,15 +103,25 @@ class AgentOrchestrator:
                 iterations += 1
                 logger.debug(f"Agent iteration {iterations}/{self._max_iterations}")
 
-                # Send request to LLM
-                response = await self._llm_client.chat_completion_with_tools(messages)
+                # Send request to LLM with tool definitions from injected registry
+                response = await self._llm_client.chat_completion(
+                    messages=messages,
+                    tools=tool_definitions if tool_definitions else None,
+                    tool_choice="auto" if tool_definitions else None,
+                )
 
                 # If no tool calls, return final response (handles empty content gracefully)
                 if not response.tool_calls:
                     final_content = response.content or "No response generated."
+                    # If there are pending actions, status should be PENDING_APPROVAL
+                    status = (
+                        ExecutionStatus.PENDING_APPROVAL
+                        if pending_actions
+                        else ExecutionStatus.COMPLETED
+                    )
                     return AgentResult(
                         final_response=final_content,
-                        status=ExecutionStatus.COMPLETED,
+                        status=status,
                         iterations=iterations,
                         tool_executions=tool_executions,
                         pending_actions=pending_actions,
@@ -163,12 +176,15 @@ class AgentOrchestrator:
                         messages.append(tool_response)
 
             # Max iterations reached
+            # If there are pending actions, status should be PENDING_APPROVAL
+            # (max iterations reached takes precedence over pending approval)
+            status = ExecutionStatus.MAX_ITERATIONS_REACHED
             return AgentResult(
                 final_response=(
                     "Maximum iterations reached. The task may be incomplete. "
                     f"Executed {iterations} iterations."
                 ),
-                status=ExecutionStatus.MAX_ITERATIONS_REACHED,
+                status=status,
                 iterations=iterations,
                 tool_executions=tool_executions,
                 pending_actions=pending_actions,
@@ -268,6 +284,23 @@ class AgentOrchestrator:
                     arguments={},
                     success=False,
                     error=f"Invalid JSON arguments: {e}",
+                ),
+                None,
+            )
+
+        # Validate that arguments is a dictionary
+        if not isinstance(arguments, dict):
+            error_result = ToolResult(
+                success=False,
+                error=f"Tool arguments must be a JSON object, got {type(arguments).__name__}",
+            )
+            return (
+                error_result,
+                ToolExecutionSummary(
+                    tool_name=tool_name,
+                    arguments={},
+                    success=False,
+                    error=f"Tool arguments must be a JSON object, got {type(arguments).__name__}",
                 ),
                 None,
             )
@@ -410,13 +443,16 @@ class AgentOrchestrator:
         """Validate and sanitize conversation history.
 
         Prevents injection of system messages or other privileged content.
+        Preserves valid tool-calling exchanges (assistant tool calls + tool responses).
         """
         validated: list[LLMMessage] = []
+        pending_tool_calls: dict[
+            str, list[dict[str, Any]]
+        ] = {}  # tool_call_id -> list of tool calls
 
         for msg in history:
-            # Only allow user and assistant messages from history
             role = msg.get("role")
-            if role not in ("user", "assistant"):
+            if role not in ("user", "assistant", "tool"):
                 logger.warning(f"Skipping message with invalid role: {role}")
                 continue
 
@@ -425,16 +461,49 @@ class AgentOrchestrator:
             tool_call_id = msg.get("tool_call_id")
             name = msg.get("name")
 
-            # For assistant messages with tool_calls, preserve them
-            validated.append(
-                LLMMessage(
-                    role=role,
-                    content=content,
-                    tool_calls=tool_calls,
-                    tool_call_id=tool_call_id,
-                    name=name,
+            if role == "assistant" and tool_calls:
+                # Track tool calls that need matching responses
+                for tc in tool_calls:
+                    tc_id = tc.get("id")
+                    if tc_id:
+                        pending_tool_calls[tc_id] = tool_calls
+                validated.append(
+                    LLMMessage(
+                        role=role,
+                        content=content,
+                        tool_calls=tool_calls,
+                        tool_call_id=tool_call_id,
+                        name=name,
+                    )
                 )
-            )
+            elif role == "tool":
+                # Only allow tool responses that match a pending tool call
+                if tool_call_id and tool_call_id in pending_tool_calls:
+                    validated.append(
+                        LLMMessage(
+                            role=role,
+                            content=content,
+                            tool_call_id=tool_call_id,
+                            name=name,
+                        )
+                    )
+                    # Mark this tool call as satisfied
+                    del pending_tool_calls[tool_call_id]
+                else:
+                    logger.warning(
+                        f"Skipping tool response without matching tool call: {tool_call_id}"
+                    )
+            else:
+                # user or assistant without tool_calls
+                validated.append(
+                    LLMMessage(
+                        role=role,
+                        content=content,
+                        tool_calls=tool_calls,
+                        tool_call_id=tool_call_id,
+                        name=name,
+                    )
+                )
 
         return validated
 

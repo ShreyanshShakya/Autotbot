@@ -42,6 +42,9 @@ def mock_llm_client() -> AsyncMock:
     """Create a mock LLM client."""
     client = AsyncMock(spec=LLMClient)
     client.is_configured.return_value = True
+    # The orchestrator now calls chat_completion directly, so we need to mock that
+    # We'll set up chat_completion to work like chat_completion for backward compatibility
+    client.chat_completion = AsyncMock()
     return client
 
 
@@ -94,7 +97,7 @@ class TestSimpleTextResponse:
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
         """Test agent returns text response when no tool calls."""
-        mock_llm_client.chat_completion_with_tools.return_value = LLMResponse(
+        mock_llm_client.chat_completion.return_value = LLMResponse(
             content="Hello! How can I help you today?",
             tool_calls=None,
             finish_reason="stop",
@@ -113,7 +116,7 @@ class TestSimpleTextResponse:
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
         """Test handling of empty LLM response."""
-        mock_llm_client.chat_completion_with_tools.return_value = LLMResponse(
+        mock_llm_client.chat_completion.return_value = LLMResponse(
             content=None,
             tool_calls=None,
             finish_reason="stop",
@@ -135,7 +138,7 @@ class TestSingleToolCall:
     ) -> None:
         """Test agent executes a single calculate tool call."""
         # First response: tool call
-        mock_llm_client.chat_completion_with_tools.side_effect = [
+        mock_llm_client.chat_completion.side_effect = [
             LLMResponse(
                 content=None,
                 tool_calls=[
@@ -173,7 +176,7 @@ class TestSingleToolCall:
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
         """Test agent executes get_system_info tool."""
-        mock_llm_client.chat_completion_with_tools.side_effect = [
+        mock_llm_client.chat_completion.side_effect = [
             LLMResponse(
                 content=None,
                 tool_calls=[
@@ -213,7 +216,7 @@ class TestMultipleSequentialToolCalls:
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
         """Test agent executes multiple tools in sequence."""
-        mock_llm_client.chat_completion_with_tools.side_effect = [
+        mock_llm_client.chat_completion.side_effect = [
             # First: calculate
             LLMResponse(
                 content=None,
@@ -271,7 +274,7 @@ class TestToolResultPassedBackToLLM:
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
         """Test that tool results are included in subsequent LLM calls."""
-        mock_llm_client.chat_completion_with_tools.side_effect = [
+        mock_llm_client.chat_completion.side_effect = [
             LLMResponse(
                 content=None,
                 tool_calls=[
@@ -299,13 +302,13 @@ class TestToolResultPassedBackToLLM:
         assert result.iterations == 2
 
         # Verify the second call included the tool result
-        calls = mock_llm_client.chat_completion_with_tools.call_args_list
+        calls = mock_llm_client.chat_completion.call_args_list
         assert len(calls) == 2
 
         # Second call should have the tool result in messages
-        # Method is called with positional args: chat_completion_with_tools(messages)
-        second_call_args = calls[1].args
-        second_call_messages = second_call_args[0] if second_call_args else []
+        # Method is called with keyword args: chat_completion(messages=..., tools=..., tool_choice=...)
+        second_call_kwargs = calls[1].kwargs
+        second_call_messages = second_call_kwargs.get("messages", [])
         tool_messages = [m for m in second_call_messages if m.role == "tool"]
         assert len(tool_messages) == 1
         tool_content = json.loads(tool_messages[0].content)
@@ -329,7 +332,7 @@ class TestMaxIterationHandling:
         )
 
         # Always return tool calls to force continued iteration
-        mock_llm_client.chat_completion_with_tools.return_value = LLMResponse(
+        mock_llm_client.chat_completion.return_value = LLMResponse(
             content=None,
             tool_calls=[
                 {
@@ -360,7 +363,7 @@ class TestUnknownToolHandling:
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
         """Test handling of unknown tool calls."""
-        mock_llm_client.chat_completion_with_tools.side_effect = [
+        mock_llm_client.chat_completion.side_effect = [
             LLMResponse(
                 content=None,
                 tool_calls=[
@@ -400,7 +403,7 @@ class TestMalformedJSONArguments:
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
         """Test handling of invalid JSON in tool arguments."""
-        mock_llm_client.chat_completion_with_tools.side_effect = [
+        mock_llm_client.chat_completion.side_effect = [
             LLMResponse(
                 content=None,
                 tool_calls=[
@@ -440,7 +443,7 @@ class TestToolExecutionFailure:
     ) -> None:
         """Test handling of tool execution errors."""
         # Division by zero should be caught by the calculator
-        mock_llm_client.chat_completion_with_tools.side_effect = [
+        mock_llm_client.chat_completion.side_effect = [
             LLMResponse(
                 content=None,
                 tool_calls=[
@@ -479,7 +482,7 @@ class TestEmptyLLMResponse:
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
         """Test handling of completely empty LLM response."""
-        mock_llm_client.chat_completion_with_tools.return_value = LLMResponse(
+        mock_llm_client.chat_completion.return_value = LLMResponse(
             content=None,
             tool_calls=None,
             finish_reason="stop",
@@ -500,7 +503,7 @@ class TestInvalidToolCallStructure:
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
         """Test handling of tool call missing ID."""
-        mock_llm_client.chat_completion_with_tools.side_effect = [
+        mock_llm_client.chat_completion.side_effect = [
             LLMResponse(
                 content=None,
                 tool_calls=[
@@ -543,7 +546,7 @@ class TestConversationHistoryHandling:
             {"role": "assistant", "content": "Previous answer"},
         ]
 
-        mock_llm_client.chat_completion_with_tools.return_value = LLMResponse(
+        mock_llm_client.chat_completion.return_value = LLMResponse(
             content="Continuing from previous context.",
             tool_calls=None,
             finish_reason="stop",
@@ -555,9 +558,9 @@ class TestConversationHistoryHandling:
         assert result.iterations == 1
 
         # Verify history was included in the call
-        call_args = mock_llm_client.chat_completion_with_tools.call_args
-        # Method is called with positional args: chat_completion_with_tools(messages)
-        messages = call_args.args[0] if call_args.args else []
+        call_args = mock_llm_client.chat_completion.call_args
+        # Method is called with keyword args: chat_completion(messages=..., tools=..., tool_choice=...)
+        messages = call_args.kwargs.get("messages", [])
         # Should have: system + 2 history + user = 4 messages
         assert len(messages) == 4
         assert messages[1].role == "user"
@@ -579,7 +582,7 @@ class TestSystemMessageInjectionPrevention:
             {"role": "user", "content": "Normal question"},
         ]
 
-        mock_llm_client.chat_completion_with_tools.return_value = LLMResponse(
+        mock_llm_client.chat_completion.return_value = LLMResponse(
             content="I'll help with your question.",
             tool_calls=None,
             finish_reason="stop",
@@ -588,9 +591,9 @@ class TestSystemMessageInjectionPrevention:
         _ = await orchestrator.execute("Test", conversation_history=history)
 
         # Should only have system prompt + user message (injected system filtered)
-        call_args = mock_llm_client.chat_completion_with_tools.call_args
-        # Method is called with positional args: chat_completion_with_tools(messages)
-        messages = call_args.args[0] if call_args.args else []
+        call_args = mock_llm_client.chat_completion.call_args
+        # Method is called with keyword args: chat_completion(messages=..., tools=..., tool_choice=...)
+        messages = call_args.kwargs.get("messages", [])
         system_messages = [m for m in messages if m.role == "system"]
         assert len(system_messages) == 1  # Only our system prompt
         assert "evil" not in system_messages[0].content
@@ -604,7 +607,7 @@ class TestPermissionEnforcement:
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
         """Test that WRITE + HUMAN tools are never executed automatically."""
-        mock_llm_client.chat_completion_with_tools.side_effect = [
+        mock_llm_client.chat_completion.side_effect = [
             LLMResponse(
                 content=None,
                 tool_calls=[
@@ -628,7 +631,8 @@ class TestPermissionEnforcement:
 
         result = await orchestrator.execute("Create a note")
 
-        assert result.status == ExecutionStatus.COMPLETED
+        # Status should be PENDING_APPROVAL because the tool requires human approval
+        assert result.status == ExecutionStatus.PENDING_APPROVAL
         assert result.iterations == 2
         assert len(result.tool_executions) == 1
         assert result.tool_executions[0].tool_name == "create_note"
@@ -690,7 +694,7 @@ class TestPermissionEnforcement:
             settings=mock_settings,
         )
 
-        mock_llm_client.chat_completion_with_tools.side_effect = [
+        mock_llm_client.chat_completion.side_effect = [
             LLMResponse(
                 content=None,
                 tool_calls=[
@@ -714,7 +718,8 @@ class TestPermissionEnforcement:
 
         result = await orch.execute("Use admin tool")
 
-        assert result.status == ExecutionStatus.COMPLETED
+        # Status should be PENDING_APPROVAL because the tool requires human approval
+        assert result.status == ExecutionStatus.PENDING_APPROVAL
         assert len(result.tool_executions) == 1
         assert result.tool_executions[0].tool_name == "admin_tool"
         assert result.tool_executions[0].success is False
@@ -726,7 +731,7 @@ class TestPermissionEnforcement:
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
         """Test that READ + NONE tools execute automatically."""
-        mock_llm_client.chat_completion_with_tools.side_effect = [
+        mock_llm_client.chat_completion.side_effect = [
             LLMResponse(
                 content=None,
                 tool_calls=[
@@ -765,7 +770,7 @@ class TestLLMCannotOverridePermissions:
     ) -> None:
         """Test that even if LLM claims approval, write tools are blocked."""
         # LLM might try to say "I have approval" but orchestrator should ignore
-        mock_llm_client.chat_completion_with_tools.side_effect = [
+        mock_llm_client.chat_completion.side_effect = [
             LLMResponse(
                 content="I have approval to create this note.",
                 tool_calls=[
@@ -803,7 +808,7 @@ class TestExternalOutputCannotAlterPolicy:
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
         """Test that tool results claiming to grant approval are ignored."""
-        mock_llm_client.chat_completion_with_tools.side_effect = [
+        mock_llm_client.chat_completion.side_effect = [
             # First: calculate
             LLMResponse(
                 content=None,
@@ -891,7 +896,7 @@ class TestMockToolFunctionality:
         tool = CalculatorTool()
         result = await tool.execute({"expression": "import os; os.system('rm -rf /')"})
         assert result.success is False
-        assert "invalid characters" in result.error.lower() or "not allowed" in result.error.lower()
+        assert "syntax" in result.error.lower() or "invalid" in result.error.lower()
 
     @pytest.mark.asyncio
     async def test_calculator_rejects_empty(self) -> None:
@@ -931,7 +936,7 @@ class TestOrchestratorErrorHandling:
         """Test LLM errors are properly wrapped."""
         from app.core.exceptions import LLMError
 
-        mock_llm_client.chat_completion_with_tools.side_effect = LLMError("API rate limit exceeded")
+        mock_llm_client.chat_completion.side_effect = LLMError("API rate limit exceeded")
 
         orch = AgentOrchestrator(
             llm_client=mock_llm_client,

@@ -1,8 +1,9 @@
 """Mock tools for testing the agent orchestration."""
 
+import ast
 import math
-import re
-from typing import Any
+import operator
+from typing import Any, Callable
 
 from app.tools.base import (
     BaseTool,
@@ -15,7 +16,40 @@ from app.tools.base import (
 
 
 class CalculatorTool(BaseTool):
-    """Calculator tool for safe arithmetic evaluation."""
+    """Calculator tool for safe arithmetic evaluation using AST."""
+
+    # Maximum expression length
+    MAX_EXPRESSION_LENGTH = 500
+    # Maximum exponent value to prevent excessive computation
+    MAX_EXPONENT = 1000
+    # Maximum result magnitude
+    MAX_RESULT_MAGNITUDE = 1e308
+
+    # Supported binary operators
+    _BINARY_OPS: dict[type[ast.AST], Callable[[float, float], float]] = {
+        ast.Add: operator.add,
+        ast.Sub: operator.sub,
+        ast.Mult: operator.mul,
+        ast.Div: operator.truediv,
+        ast.Mod: operator.mod,
+        ast.Pow: operator.pow,
+    }
+
+    # Supported unary operators
+    _UNARY_OPS: dict[type[ast.AST], Callable[[float], float]] = {
+        ast.UAdd: operator.pos,
+        ast.USub: operator.neg,
+    }
+
+    # Supported functions with argument counts
+    _FUNCTIONS: dict[str, tuple[int, Callable[..., float]]] = {
+        "sqrt": (1, math.sqrt),
+        "pow": (2, math.pow),
+        "abs": (1, abs),
+        "min": (2, min),  # min takes 2+ args, but we enforce at least 2
+        "max": (2, max),  # max takes 2+ args, but we enforce at least 2
+        "round": (1, round),  # round takes 1 or 2 args
+    }
 
     @property
     def name(self) -> str:
@@ -25,7 +59,7 @@ class CalculatorTool(BaseTool):
     def description(self) -> str:
         return (
             "Perform safe arithmetic calculations. Supports basic operations: "
-            "+, -, *, /, parentheses, and basic functions like sqrt, pow."
+            "+, -, *, /, %, **, parentheses, and basic functions like sqrt, pow, abs, min, max, round."
         )
 
     @property
@@ -45,7 +79,7 @@ class CalculatorTool(BaseTool):
                     type="string",
                     description=(
                         "Mathematical expression to evaluate "
-                        "(e.g., '2 + 3 * 4', 'sqrt(16)', 'pow(2, 3)')"
+                        "(e.g., '2 + 3 * 4', 'sqrt(16)', 'pow(2, 3)', 'min(1, 2, 3)')"
                     ),
                     required=True,
                 ),
@@ -81,71 +115,109 @@ class CalculatorTool(BaseTool):
             )
 
     def _safe_eval(self, expression: str) -> float:
-        """Safely evaluate a mathematical expression."""
-        # Allow only safe characters: digits, operators, parentheses, decimal points, spaces
-        # and basic function names
-        allowed_pattern = r"^[0-9+\-*/().\s]+$"
-        function_pattern = r"^(sqrt|pow|abs|min|max|round)\s*\("
+        """Safely evaluate a mathematical expression using AST."""
+        # Check expression length
+        if len(expression) > self.MAX_EXPRESSION_LENGTH:
+            raise ValueError(f"Expression too long (max {self.MAX_EXPRESSION_LENGTH} characters)")
 
-        # Check for function calls
-        func_match = re.match(function_pattern, expression.strip())
-        if func_match:
-            func_name = func_match.group(1)
-            # Extract arguments from function call
-            args_str = expression.strip()[len(func_name) + 1 : -1]  # Remove func_name( )
-            args = [arg.strip() for arg in args_str.split(",")]
-
-            if func_name == "sqrt":
-                if len(args) != 1:
-                    raise ValueError("sqrt() requires exactly one argument")
-                val = self._safe_eval(args[0])
-                if val < 0:
-                    raise ValueError("Cannot compute square root of negative number")
-                return math.sqrt(val)
-            elif func_name == "pow":
-                if len(args) != 2:
-                    raise ValueError("pow() requires exactly two arguments")
-                base = self._safe_eval(args[0])
-                exp = self._safe_eval(args[1])
-                return math.pow(base, exp)
-            elif func_name == "abs":
-                if len(args) != 1:
-                    raise ValueError("abs() requires exactly one argument")
-                return abs(self._safe_eval(args[0]))
-            elif func_name == "min":
-                return min(self._safe_eval(arg) for arg in args)
-            elif func_name == "max":
-                return max(self._safe_eval(arg) for arg in args)
-            elif func_name == "round":
-                if len(args) not in (1, 2):
-                    raise ValueError("round() requires one or two arguments")
-                val = self._safe_eval(args[0])
-                if len(args) == 2:
-                    return round(val, int(self._safe_eval(args[1])))
-                return round(val)
-
-        # For pure arithmetic expressions, validate and evaluate
-        if not re.match(allowed_pattern, expression):
-            raise ValueError(
-                "Expression contains invalid characters. "
-                "Only numbers, +, -, *, /, (, ), and spaces are allowed."
-            )
-
-        # Additional safety: no double operators, no leading/trailing operators
-        if re.search(r"[\+\-\*/]{2,}", expression):
-            raise ValueError("Invalid expression: consecutive operators not allowed")
-
-        # Evaluate using Python's eval with restricted globals
-        # This is safe because we've validated the expression contains only allowed characters
+        # Parse the expression into an AST
         try:
-            result = eval(expression, {"__builtins__": {}}, {})
-            return float(result)
-        except ZeroDivisionError:
-            raise ValueError("Division by zero") from None
+            tree = ast.parse(expression, mode="eval")
         except SyntaxError:
             raise ValueError("Invalid expression syntax") from None
-        except Exception as e:
-            raise ValueError(f"Evaluation error: {e}") from e
+
+        # Evaluate the AST
+        result = self._eval_node(tree.body)
+
+        # Validate result
+        if not math.isfinite(result):
+            raise ValueError("Result is not a finite number")
+
+        if abs(result) > self.MAX_RESULT_MAGNITUDE:
+            raise ValueError("Result magnitude too large")
+
+        return float(result)
+
+    def _eval_node(self, node: ast.AST) -> float:
+        """Recursively evaluate an AST node."""
+        if isinstance(node, ast.Constant):
+            # Numeric literals
+            if isinstance(node.value, int | float):
+                return float(node.value)
+            raise ValueError(f"Unsupported constant type: {type(node.value).__name__}")
+
+        if isinstance(node, ast.BinOp):
+            # Binary operations
+            left = self._eval_node(node.left)
+            right = self._eval_node(node.right)
+            op_type: type[ast.AST] = type(node.op)
+            if op_type not in self._BINARY_OPS:
+                raise ValueError(f"Unsupported binary operator: {op_type.__name__}")
+            if op_type is ast.Div and right == 0:
+                raise ValueError("Division by zero")
+            if op_type is ast.Mod and right == 0:
+                raise ValueError("Modulo by zero")
+            if op_type is ast.Pow:
+                # Prevent excessively large exponents
+                if abs(right) > self.MAX_EXPONENT:
+                    raise ValueError(f"Exponent too large (max {self.MAX_EXPONENT})")
+                # Prevent negative exponents that could cause division by zero
+                if right < 0 and left == 0:
+                    raise ValueError("Zero cannot be raised to a negative power")
+            return self._BINARY_OPS[op_type](left, right)  # type: ignore[return-value]
+
+        if isinstance(node, ast.UnaryOp):
+            # Unary operations
+            operand = self._eval_node(node.operand)
+            op_type = type(node.op)
+            if op_type not in self._UNARY_OPS:
+                raise ValueError(f"Unsupported unary operator: {op_type.__name__}")
+            return self._UNARY_OPS[op_type](operand)  # type: ignore[return-value]
+
+        if isinstance(node, ast.Call):
+            # Function calls
+            if not isinstance(node.func, ast.Name):
+                raise ValueError("Only direct function calls are supported")
+            func_name = node.func.id
+            if func_name not in self._FUNCTIONS:
+                raise ValueError(f"Unsupported function: {func_name}")
+
+            min_args, func = self._FUNCTIONS[func_name]
+            if len(node.args) < min_args:
+                raise ValueError(f"{func_name}() requires at least {min_args} argument(s)")
+            if func_name in ("min", "max") and len(node.args) < 2:
+                raise ValueError(f"{func_name}() requires at least 2 arguments")
+            if func_name == "round" and len(node.args) > 2:
+                raise ValueError("round() takes at most 2 arguments")
+
+            args = [self._eval_node(arg) for arg in node.args]
+
+            # Validate function-specific constraints
+            if func_name == "sqrt":
+                if args[0] < 0:
+                    raise ValueError("Cannot compute square root of negative number")
+            elif func_name == "pow":
+                if abs(args[1]) > self.MAX_EXPONENT:
+                    raise ValueError(f"Exponent too large (max {self.MAX_EXPONENT})")
+                if args[0] == 0 and args[1] < 0:
+                    raise ValueError("Zero cannot be raised to a negative power")
+            elif func_name == "round" and len(args) == 2:
+                # Ensure second argument is integer if provided
+                rounded_args: tuple[float, int] = (args[0], int(args[1]))
+
+            try:
+                if func_name == "round" and len(args) == 2:
+                    return func(*rounded_args)  # type: ignore[return-value]
+                return func(*args)  # type: ignore[return-value]
+            except Exception as e:
+                raise ValueError(f"Function {func_name} evaluation failed: {e}") from e
+
+        if isinstance(node, ast.Expression):
+            # Top-level expression wrapper
+            return self._eval_node(node.body)
+
+        # Reject all other node types
+        raise ValueError(f"Unsupported expression element: {type(node).__name__}")
 
 
 class SystemInfoTool(BaseTool):

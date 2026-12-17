@@ -116,15 +116,89 @@ class BaseTool(ABC):
         schema = self.get_schema()
         validated = {}
 
+        # Check for unexpected properties
+        allowed_args = set(schema.arguments.keys())
+        provided_args = set(arguments.keys())
+        unexpected = provided_args - allowed_args
+        if unexpected:
+            raise ValueError(f"Unexpected argument(s): {', '.join(sorted(unexpected))}")
+
         for arg_name, arg_schema in schema.arguments.items():
             if arg_name in arguments:
-                validated[arg_name] = arguments[arg_name]
+                value = arguments[arg_name]
+                # Validate type
+                validated_value = self._validate_type(value, arg_schema, arg_name)
+                validated[arg_name] = validated_value
             elif arg_schema.required:
                 raise ValueError(f"Required argument '{arg_name}' is missing")
             elif arg_schema.default is not None:
                 validated[arg_name] = arg_schema.default
 
         return validated
+
+    def _validate_type(self, value: Any, arg_schema: ToolArgumentSchema, arg_name: str) -> Any:
+        """Validate and coerce a single argument value against its schema."""
+        expected_type = arg_schema.type
+
+        # Handle null/None
+        if value is None:
+            if arg_schema.required:
+                raise ValueError(f"Required argument '{arg_name}' cannot be null")
+            return value
+
+        # Type validation
+        if expected_type == "string":
+            if not isinstance(value, str):
+                raise ValueError(
+                    f"Argument '{arg_name}' must be a string, got {type(value).__name__}"
+                )
+            if arg_schema.enum is not None and value not in arg_schema.enum:
+                raise ValueError(
+                    f"Argument '{arg_name}' must be one of {arg_schema.enum}, got '{value}'"
+                )
+            return value
+
+        if expected_type == "integer":
+            if isinstance(value, bool):  # bool is subclass of int in Python
+                raise ValueError(f"Argument '{arg_name}' must be an integer, got boolean")
+            if not isinstance(value, int):
+                raise ValueError(
+                    f"Argument '{arg_name}' must be an integer, got {type(value).__name__}"
+                )
+            return value
+
+        if expected_type == "number":
+            if isinstance(value, bool):
+                raise ValueError(f"Argument '{arg_name}' must be a number, got boolean")
+            if not isinstance(value, int | float):
+                raise ValueError(
+                    f"Argument '{arg_name}' must be a number, got {type(value).__name__}"
+                )
+            return float(value) if isinstance(value, float) else value
+
+        if expected_type == "boolean":
+            if not isinstance(value, bool):
+                raise ValueError(
+                    f"Argument '{arg_name}' must be a boolean, got {type(value).__name__}"
+                )
+            return value
+
+        if expected_type == "array":
+            if not isinstance(value, list):
+                raise ValueError(
+                    f"Argument '{arg_name}' must be an array, got {type(value).__name__}"
+                )
+            return value
+
+        if expected_type == "object":
+            if not isinstance(value, dict):
+                raise ValueError(
+                    f"Argument '{arg_name}' must be an object, got {type(value).__name__}"
+                )
+            return value
+
+        # Unknown type - accept as-is
+        return value
 
     def to_llm_function(self) -> dict[str, Any]:
         """Convert tool schema to OpenAI function calling format.
