@@ -1,5 +1,7 @@
 """Abstract base interface for Autobot tools."""
 
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from enum import StrEnum
 from typing import Any
@@ -31,6 +33,12 @@ class ToolArgumentSchema(BaseModel):
     required: bool = Field(default=False, description="Whether argument is required")
     enum: list[Any] | None = Field(default=None, description="Allowed values")
     default: Any = Field(default=None, description="Default value")
+    items: ToolArgumentSchema | None = Field(
+        default=None, description="Schema for array elements"
+    )
+    properties: dict[str, ToolArgumentSchema] | None = Field(
+        default=None, description="Schemas for object properties"
+    )
 
 
 class ToolSchema(BaseModel):
