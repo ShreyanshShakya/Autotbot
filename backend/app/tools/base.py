@@ -102,102 +102,86 @@ class BaseTool(ABC):
         ...
 
     def validate_arguments(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        """Validate and coerce arguments against schema.
+        """Validate arguments against the tool's declared JSON-like schema."""
+        if not isinstance(arguments, dict):
+            raise ValueError("Tool arguments must be an object")
 
-        Args:
-            arguments: Raw arguments from LLM.
-
-        Returns:
-            Validated and coerced arguments.
-
-        Raises:
-            ValidationError: If arguments are invalid.
-        """
         schema = self.get_schema()
-        validated = {}
-
-        # Check for unexpected properties
-        allowed_args = set(schema.arguments.keys())
-        provided_args = set(arguments.keys())
-        unexpected = provided_args - allowed_args
+        allowed_args = set(schema.arguments)
+        unexpected = set(arguments) - allowed_args
         if unexpected:
             raise ValueError(f"Unexpected argument(s): {', '.join(sorted(unexpected))}")
 
+        validated: dict[str, Any] = {}
         for arg_name, arg_schema in schema.arguments.items():
-            if arg_name in arguments:
-                value = arguments[arg_name]
-                # Validate type
-                validated_value = self._validate_type(value, arg_schema, arg_name)
-                validated[arg_name] = validated_value
-            elif arg_schema.required:
-                raise ValueError(f"Required argument '{arg_name}' is missing")
-            elif arg_schema.default is not None:
-                validated[arg_name] = arg_schema.default
+            if arg_name not in arguments:
+                if arg_schema.required:
+                    raise ValueError(f"Required argument '{arg_name}' is missing")
+                if arg_schema.default is not None:
+                    validated[arg_name] = arg_schema.default
+                continue
 
+            value = self._validate_type(arguments[arg_name], arg_schema, arg_name)
+            if arg_schema.enum is not None and value not in arg_schema.enum:
+                raise ValueError(
+                    f"Argument '{arg_name}' must be one of {arg_schema.enum}"
+                )
+            validated[arg_name] = value
         return validated
 
     def _validate_type(self, value: Any, arg_schema: ToolArgumentSchema, arg_name: str) -> Any:
-        """Validate and coerce a single argument value against its schema."""
-        expected_type = arg_schema.type
+        """Validate a value, including nested array/object schemas when declared."""
+        expected = arg_schema.type
+        supported = {"string", "integer", "number", "boolean", "array", "object"}
+        if expected not in supported:
+            raise ValueError(f"Unsupported schema type '{expected}' for '{arg_name}'")
 
-        # Handle null/None
         if value is None:
             if arg_schema.required:
                 raise ValueError(f"Required argument '{arg_name}' cannot be null")
-            return value
+            return None
 
-        # Type validation
-        if expected_type == "string":
-            if not isinstance(value, str):
-                raise ValueError(
-                    f"Argument '{arg_name}' must be a string, got {type(value).__name__}"
-                )
-            if arg_schema.enum is not None and value not in arg_schema.enum:
-                raise ValueError(
-                    f"Argument '{arg_name}' must be one of {arg_schema.enum}, got '{value}'"
-                )
-            return value
+        if expected == "string" and not isinstance(value, str):
+            raise ValueError(f"Argument '{arg_name}' must be a string")
+        if expected == "integer" and (isinstance(value, bool) or not isinstance(value, int)):
+            raise ValueError(f"Argument '{arg_name}' must be an integer")
+        if expected == "number":
+            import math
 
-        if expected_type == "integer":
-            if isinstance(value, bool):  # bool is subclass of int in Python
-                raise ValueError(f"Argument '{arg_name}' must be an integer, got boolean")
-            if not isinstance(value, int):
-                raise ValueError(
-                    f"Argument '{arg_name}' must be an integer, got {type(value).__name__}"
-                )
-            return value
-
-        if expected_type == "number":
-            if isinstance(value, bool):
-                raise ValueError(f"Argument '{arg_name}' must be a number, got boolean")
-            if not isinstance(value, int | float):
-                raise ValueError(
-                    f"Argument '{arg_name}' must be a number, got {type(value).__name__}"
-                )
-            return float(value) if isinstance(value, float) else value
-
-        if expected_type == "boolean":
-            if not isinstance(value, bool):
-                raise ValueError(
-                    f"Argument '{arg_name}' must be a boolean, got {type(value).__name__}"
-                )
-            return value
-
-        if expected_type == "array":
+            if isinstance(value, bool) or not isinstance(value, int | float):
+                raise ValueError(f"Argument '{arg_name}' must be a number")
+            if not math.isfinite(value):
+                raise ValueError(f"Argument '{arg_name}' must be finite")
+        if expected == "boolean" and not isinstance(value, bool):
+            raise ValueError(f"Argument '{arg_name}' must be a boolean")
+        if expected == "array":
             if not isinstance(value, list):
-                raise ValueError(
-                    f"Argument '{arg_name}' must be an array, got {type(value).__name__}"
-                )
-            return value
-
-        if expected_type == "object":
+                raise ValueError(f"Argument '{arg_name}' must be an array")
+            item_schema = getattr(arg_schema, "items", None)
+            if item_schema is not None:
+                value = [
+                    self._validate_type(item, item_schema, f"{arg_name}[]")
+                    for item in value
+                ]
+        if expected == "object":
             if not isinstance(value, dict):
-                raise ValueError(
-                    f"Argument '{arg_name}' must be an object, got {type(value).__name__}"
-                )
-            return value
-
-        # Unknown type - accept as-is
+                raise ValueError(f"Argument '{arg_name}' must be an object")
+            properties = getattr(arg_schema, "properties", None)
+            if properties is not None:
+                extra = set(value) - set(properties)
+                if extra:
+                    raise ValueError(
+                        f"Unexpected nested argument(s) for '{arg_name}': {', '.join(sorted(extra))}"
+                    )
+                nested: dict[str, Any] = {}
+                for key, nested_schema in properties.items():
+                    if key in value:
+                        nested[key] = self._validate_type(value[key], nested_schema, f"{arg_name}.{key}")
+                    elif nested_schema.required:
+                        raise ValueError(f"Required argument '{arg_name}.{key}' is missing")
+                    elif nested_schema.default is not None:
+                        nested[key] = nested_schema.default
+                value = nested
         return value
 
     def to_llm_function(self) -> dict[str, Any]:
