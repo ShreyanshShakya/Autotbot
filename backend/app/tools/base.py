@@ -192,30 +192,41 @@ class BaseTool(ABC):
                 value = nested
         return value
 
-    def to_llm_function(self) -> dict[str, Any]:
-        """Convert tool schema to OpenAI function calling format.
-
-        Returns:
-            Dictionary compatible with OpenAI function calling API.
-        """
-        schema = self.get_schema()
-        properties = {}
-        required = []
-
-        for arg_name, arg_schema in schema.arguments.items():
-            prop: dict[str, Any] = {
-                "type": arg_schema.type,
-                "description": arg_schema.description,
+    @staticmethod
+    def _argument_json_schema(arg_schema: ToolArgumentSchema) -> dict[str, Any]:
+        """Render a declared argument schema recursively as JSON Schema."""
+        result: dict[str, Any] = {
+            "type": arg_schema.type,
+            "description": arg_schema.description,
+        }
+        if arg_schema.enum is not None:
+            result["enum"] = arg_schema.enum
+        if arg_schema.default is not None:
+            result["default"] = arg_schema.default
+        if arg_schema.items is not None:
+            result["items"] = BaseTool._argument_json_schema(arg_schema.items)
+        if arg_schema.properties is not None:
+            nested_properties = {
+                key: BaseTool._argument_json_schema(value)
+                for key, value in arg_schema.properties.items()
             }
-            if arg_schema.enum is not None:
-                prop["enum"] = arg_schema.enum
-            if arg_schema.default is not None:
-                prop["default"] = arg_schema.default
+            result["properties"] = nested_properties
+            result["required"] = [
+                key for key, value in arg_schema.properties.items() if value.required
+            ]
+            result["additionalProperties"] = False
+        return result
 
-            properties[arg_name] = prop
-
-            if arg_schema.required:
-                required.append(arg_name)
+    def to_llm_function(self) -> dict[str, Any]:
+        """Convert the tool schema to OpenAI-compatible function calling format."""
+        schema = self.get_schema()
+        properties = {
+            name: self._argument_json_schema(argument)
+            for name, argument in schema.arguments.items()
+        }
+        required = [
+            name for name, argument in schema.arguments.items() if argument.required
+        ]
 
         return {
             "type": "function",
