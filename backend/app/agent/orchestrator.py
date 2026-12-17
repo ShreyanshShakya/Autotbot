@@ -440,70 +440,39 @@ class AgentOrchestrator:
         return False, pending_action
 
     def _validate_conversation_history(self, history: list[dict[str, Any]]) -> list[LLMMessage]:
-        """Validate and sanitize conversation history.
+        """Accept only plain-text user/assistant history supplied by the client.
 
-        Prevents injection of system messages or other privileged content.
-        Preserves valid tool-calling exchanges (assistant tool calls + tool responses).
+        Tool-call exchanges are deliberately excluded: matching a tool_call_id
+        proves protocol shape, not that the tool response was produced by this
+        server. Until conversation state has server-side provenance, accepting
+        client-supplied tool messages would allow fabricated execution results
+        to be injected into the model context.
         """
         validated: list[LLMMessage] = []
-        pending_tool_calls: dict[
-            str, list[dict[str, Any]]
-        ] = {}  # tool_call_id -> list of tool calls
 
         for msg in history:
+            if not isinstance(msg, dict):
+                logger.warning("Skipping malformed conversation history entry")
+                continue
+
             role = msg.get("role")
-            if role not in ("user", "assistant", "tool"):
-                logger.warning(f"Skipping message with invalid role: {role}")
+            if role not in ("user", "assistant"):
+                # This excludes system/developer/tool/function roles.
+                logger.warning("Skipping untrusted history role: %s", role)
+                continue
+
+            # Never accept assistant tool-call envelopes from client history.
+            # They must be paired with authentic server-generated tool results.
+            if msg.get("tool_calls") or msg.get("tool_call_id"):
+                logger.warning("Skipping client-supplied tool-call history")
                 continue
 
             content = msg.get("content")
-            tool_calls = msg.get("tool_calls")
-            tool_call_id = msg.get("tool_call_id")
-            name = msg.get("name")
+            if content is not None and not isinstance(content, str):
+                logger.warning("Skipping history message with non-string content")
+                continue
 
-            if role == "assistant" and tool_calls:
-                # Track tool calls that need matching responses
-                for tc in tool_calls:
-                    tc_id = tc.get("id")
-                    if tc_id:
-                        pending_tool_calls[tc_id] = tool_calls
-                validated.append(
-                    LLMMessage(
-                        role=role,
-                        content=content,
-                        tool_calls=tool_calls,
-                        tool_call_id=tool_call_id,
-                        name=name,
-                    )
-                )
-            elif role == "tool":
-                # Only allow tool responses that match a pending tool call
-                if tool_call_id and tool_call_id in pending_tool_calls:
-                    validated.append(
-                        LLMMessage(
-                            role=role,
-                            content=content,
-                            tool_call_id=tool_call_id,
-                            name=name,
-                        )
-                    )
-                    # Mark this tool call as satisfied
-                    del pending_tool_calls[tool_call_id]
-                else:
-                    logger.warning(
-                        f"Skipping tool response without matching tool call: {tool_call_id}"
-                    )
-            else:
-                # user or assistant without tool_calls
-                validated.append(
-                    LLMMessage(
-                        role=role,
-                        content=content,
-                        tool_calls=tool_calls,
-                        tool_call_id=tool_call_id,
-                        name=name,
-                    )
-                )
+            validated.append(LLMMessage(role=role, content=content))
 
         return validated
 
