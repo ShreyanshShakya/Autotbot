@@ -528,10 +528,15 @@ class TestInvalidToolCallStructure:
         assert result.iterations == 1
         assert len(result.tool_executions) == 1
         assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
         assert "missing or invalid 'id' field" in result.tool_executions[0].error
         assert len(mock_llm_client.chat_completion.call_args_list) == 1
-        assert all(message.get("tool_calls") is None for message in result.conversation_history)
-        assert all(message["role"] != "tool" for message in result.conversation_history)
+        assert all(
+            message.get("tool_calls") is None for message in result.conversation_history
+        )
+        assert all(
+            message["role"] != "tool" for message in result.conversation_history
+        )
 
     @pytest.mark.asyncio
     async def test_non_string_tool_call_id_is_rejected(
@@ -594,7 +599,9 @@ class TestInvalidToolCallStructure:
         assert all(
             message["role"] != "assistant" for message in result.conversation_history
         )
-        assert all(message["role"] != "tool" for message in result.conversation_history)
+        assert all(
+            message["role"] != "tool" for message in result.conversation_history
+        )
         assert len(mock_llm_client.chat_completion.call_args_list) == 1
 
     def test_non_dictionary_tool_call_is_rejected(self, orchestrator: AgentOrchestrator) -> None:
