@@ -2,6 +2,7 @@
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx import AsyncClient
 
 
 class TestHealthEndpoint:
@@ -28,7 +29,7 @@ class TestHealthEndpoint:
         assert response.headers["content-type"] == "application/json"
 
     @pytest.mark.asyncio
-    async def test_health_async_client(self, async_client) -> None:
+    async def test_health_async_client(self, async_client: AsyncClient) -> None:
         """Test health endpoint with async client."""
         response = await async_client.get("/api/v1/health")
         assert response.status_code == 200

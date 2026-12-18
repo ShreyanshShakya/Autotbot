@@ -18,6 +18,20 @@ def clear_settings_cache() -> Generator[None, None, None]:
     get_settings.cache_clear()
 
 
+@pytest.fixture(autouse=True)
+def reset_global_registry() -> Generator[None, None, None]:
+    """Reset global tool registry before and after each test."""
+    from app.tools.registry import ToolRegistry, get_registry, set_registry
+
+    # Save original registry
+    original_registry = get_registry()
+    # Create fresh registry
+    set_registry(ToolRegistry())
+    yield
+    # Restore original registry
+    set_registry(original_registry)
+
+
 @pytest.fixture
 def client() -> Generator[TestClient, None, None]:
     """Create a test client for the FastAPI app."""

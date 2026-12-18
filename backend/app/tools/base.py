@@ -1,5 +1,7 @@
 """Abstract base interface for Autobot tools."""
 
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from enum import StrEnum
 from typing import Any
@@ -31,6 +33,10 @@ class ToolArgumentSchema(BaseModel):
     required: bool = Field(default=False, description="Whether argument is required")
     enum: list[Any] | None = Field(default=None, description="Allowed values")
     default: Any = Field(default=None, description="Default value")
+    items: ToolArgumentSchema | None = Field(default=None, description="Schema for array elements")
+    properties: dict[str, ToolArgumentSchema] | None = Field(
+        default=None, description="Schemas for object properties"
+    )
 
 
 class ToolSchema(BaseModel):
@@ -102,54 +108,133 @@ class BaseTool(ABC):
         ...
 
     def validate_arguments(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        """Validate and coerce arguments against schema.
+        """Validate arguments against the tool's declared JSON-like schema."""
+        if not isinstance(arguments, dict):
+            raise ValueError("Tool arguments must be an object")
 
-        Args:
-            arguments: Raw arguments from LLM.
-
-        Returns:
-            Validated and coerced arguments.
-
-        Raises:
-            ValidationError: If arguments are invalid.
-        """
         schema = self.get_schema()
-        validated = {}
+        allowed_args = set(schema.arguments)
+        unexpected = set(arguments) - allowed_args
+        if unexpected:
+            raise ValueError(f"Unexpected argument(s): {', '.join(sorted(unexpected))}")
 
+        validated: dict[str, Any] = {}
         for arg_name, arg_schema in schema.arguments.items():
-            if arg_name in arguments:
-                validated[arg_name] = arguments[arg_name]
-            elif arg_schema.required:
-                raise ValueError(f"Required argument '{arg_name}' is missing")
-            elif arg_schema.default is not None:
-                validated[arg_name] = arg_schema.default
+            if arg_name not in arguments:
+                if arg_schema.required:
+                    raise ValueError(f"Required argument '{arg_name}' is missing")
+                if arg_schema.default is not None:
+                    # Validate default value through _validate_type to enforce
+                    # type/enum constraints
+                    validated[arg_name] = self._validate_type(
+                        arg_schema.default, arg_schema, arg_name
+                    )
+                continue
 
+            value = self._validate_type(arguments[arg_name], arg_schema, arg_name)
+            validated[arg_name] = value
         return validated
 
-    def to_llm_function(self) -> dict[str, Any]:
-        """Convert tool schema to OpenAI function calling format.
+    def _validate_type(self, value: Any, arg_schema: ToolArgumentSchema, arg_name: str) -> Any:
+        """Validate a value, including nested array/object schemas when declared."""
+        expected = arg_schema.type
+        supported = {"string", "integer", "number", "boolean", "array", "object"}
+        if expected not in supported:
+            raise ValueError(f"Unsupported schema type '{expected}' for '{arg_name}'")
 
-        Returns:
-            Dictionary compatible with OpenAI function calling API.
-        """
-        schema = self.get_schema()
-        properties = {}
-        required = []
-
-        for arg_name, arg_schema in schema.arguments.items():
-            prop: dict[str, Any] = {
-                "type": arg_schema.type,
-                "description": arg_schema.description,
-            }
-            if arg_schema.enum is not None:
-                prop["enum"] = arg_schema.enum
-            if arg_schema.default is not None:
-                prop["default"] = arg_schema.default
-
-            properties[arg_name] = prop
-
+        if value is None:
             if arg_schema.required:
-                required.append(arg_name)
+                raise ValueError(f"Required argument '{arg_name}' cannot be null")
+            # For optional None values, still validate enum constraints if present
+            if arg_schema.enum is not None and None not in arg_schema.enum:
+                raise ValueError(f"Argument '{arg_name}' must be one of {arg_schema.enum}")
+            return None
+
+        if expected == "string" and not isinstance(value, str):
+            raise ValueError(f"Argument '{arg_name}' must be a string")
+        if expected == "integer" and (isinstance(value, bool) or not isinstance(value, int)):
+            raise ValueError(f"Argument '{arg_name}' must be an integer")
+        if expected == "number":
+            import math
+
+            if isinstance(value, bool) or not isinstance(value, int | float):
+                raise ValueError(f"Argument '{arg_name}' must be a number")
+            if not math.isfinite(value):
+                raise ValueError(f"Argument '{arg_name}' must be finite")
+        if expected == "boolean" and not isinstance(value, bool):
+            raise ValueError(f"Argument '{arg_name}' must be a boolean")
+        if expected == "array":
+            if not isinstance(value, list):
+                raise ValueError(f"Argument '{arg_name}' must be an array")
+            item_schema = getattr(arg_schema, "items", None)
+            if item_schema is not None:
+                value = [self._validate_type(item, item_schema, f"{arg_name}[]") for item in value]
+        if expected == "object":
+            if not isinstance(value, dict):
+                raise ValueError(f"Argument '{arg_name}' must be an object")
+            properties = getattr(arg_schema, "properties", None)
+            if properties is not None:
+                extra = set(value) - set(properties)
+                if extra:
+                    raise ValueError(
+                        f"Unexpected nested argument(s) for '{arg_name}': "
+                        f"{', '.join(sorted(extra))}"
+                    )
+                nested: dict[str, Any] = {}
+                for key, nested_schema in properties.items():
+                    if key in value:
+                        nested[key] = self._validate_type(
+                            value[key], nested_schema, f"{arg_name}.{key}"
+                        )
+                    elif nested_schema.required:
+                        raise ValueError(f"Required argument '{arg_name}.{key}' is missing")
+                    elif nested_schema.default is not None:
+                        # Validate nested default value through _validate_type to
+                        # enforce type/enum constraints
+                        nested[key] = self._validate_type(
+                            nested_schema.default, nested_schema, f"{arg_name}.{key}"
+                        )
+                value = nested
+
+        # Validate enum constraint after type validation for all levels
+        if arg_schema.enum is not None and value not in arg_schema.enum:
+            raise ValueError(f"Argument '{arg_name}' must be one of {arg_schema.enum}")
+
+        return value
+
+    @staticmethod
+    def _argument_json_schema(arg_schema: ToolArgumentSchema) -> dict[str, Any]:
+        """Render a declared argument schema recursively as JSON Schema."""
+        result: dict[str, Any] = {
+            "type": arg_schema.type,
+            "description": arg_schema.description,
+        }
+        if arg_schema.enum is not None:
+            result["enum"] = arg_schema.enum
+        if arg_schema.default is not None:
+            result["default"] = arg_schema.default
+        if arg_schema.items is not None:
+            result["items"] = BaseTool._argument_json_schema(arg_schema.items)
+        if arg_schema.properties is not None:
+            nested_properties = {
+                key: BaseTool._argument_json_schema(value)
+                for key, value in arg_schema.properties.items()
+            }
+            result["properties"] = nested_properties
+            result["required"] = [
+                key for key, value in arg_schema.properties.items() if value.required
+            ]
+            result["additionalProperties"] = False
+        return result
+
+    def to_llm_function(self) -> dict[str, Any]:
+        """Convert the tool schema to OpenAI-compatible function calling format."""
+        schema = self.get_schema()
+        properties = {
+            name: self._argument_json_schema(argument)
+            for name, argument in schema.arguments.items()
+        }
+        required = [name for name, argument in schema.arguments.items() if argument.required]
 
         return {
             "type": "function",
