@@ -128,7 +128,28 @@ class AgentOrchestrator:
                         conversation_history=self._messages_to_history(messages),
                     )
 
-                # Process tool calls
+                # Validate the complete batch before adding any tool-call envelope
+                # to the conversation or executing any tool.
+                batch_error = self._validate_tool_call_batch(response.tool_calls)
+                if batch_error:
+                    tool_executions.append(
+                        ToolExecutionSummary(
+                            tool_name="unknown",
+                            arguments={},
+                            success=False,
+                            error=batch_error,
+                        )
+                    )
+                    return AgentResult(
+                        final_response=f"Rejected malformed tool-call response: {batch_error}",
+                        status=ExecutionStatus.ERROR,
+                        iterations=iterations,
+                        tool_executions=tool_executions,
+                        pending_actions=pending_actions,
+                        conversation_history=self._messages_to_history(messages),
+                        error=batch_error,
+                    )
+
                 assistant_message = LLMMessage(
                     role="assistant",
                     content=response.content,
@@ -136,36 +157,9 @@ class AgentOrchestrator:
                 )
                 messages.append(assistant_message)
 
-                # Execute each tool call with validation
+                # Execute only fully validated tool calls.
                 for tool_call in response.tool_calls:
-                    tool_call_id = tool_call.get("id", f"call_{iterations}_{len(tool_executions)}")
-
-                    # Validate tool call structure
-                    validation_error = self._validate_tool_call(tool_call, tool_call_id)
-                    if validation_error:
-                        # Create error result for malformed tool call
-                        execution_summary = ToolExecutionSummary(
-                            tool_name="unknown",
-                            arguments={},
-                            success=False,
-                            error=validation_error,
-                        )
-                        tool_executions.append(execution_summary)
-
-                        # Add tool response with error to conversation
-                        tool_response = LLMMessage(
-                            role="tool",
-                            tool_call_id=tool_call.get("id", "unknown"),
-                            content=json.dumps(
-                                {
-                                    "success": False,
-                                    "error": validation_error,
-                                }
-                            ),
-                        )
-                        messages.append(tool_response)
-                        continue
-
+                    tool_call_id = tool_call["id"]
                     tool_result, execution_summary, pending_action = await self._process_tool_call(
                         tool_call
                     )
@@ -521,24 +515,46 @@ class AgentOrchestrator:
             )
         return history
 
-    def _validate_tool_call(self, tool_call: dict[str, Any], tool_call_id: str) -> str | None:
-        """Validate a single tool call structure.
+    def _validate_tool_call_batch(self, tool_calls: Any) -> str | None:
+        """Validate all tool calls and IDs before mutating conversation state."""
+        if not isinstance(tool_calls, list) or not tool_calls:
+            return "Tool calls must be a non-empty list"
 
-        Returns:
-            Error message string if invalid, None if valid.
+        seen_ids: set[str] = set()
+        for index, tool_call in enumerate(tool_calls):
+            error = self._validate_tool_call(tool_call)
+            if error:
+                return f"Tool call at index {index}: {error}"
+
+            tool_call_id = tool_call["id"]
+            if tool_call_id in seen_ids:
+                return f"Duplicate tool call ID: '{tool_call_id}'"
+            seen_ids.add(tool_call_id)
+
+        return None
+
+    def _validate_tool_call(self, tool_call: Any) -> str | None:
+        """Validate one tool call without assuming its structure.
+
+        Returns an error message when malformed, otherwise None.
         """
         if not isinstance(tool_call, dict):
             return f"Tool call must be a dictionary, got {type(tool_call).__name__}"
 
-        if not tool_call_id or not isinstance(tool_call_id, str):
+        tool_call_id = tool_call.get("id")
+        if not isinstance(tool_call_id, str) or not tool_call_id.strip():
             return "Tool call missing or invalid 'id' field"
 
+        call_type = tool_call.get("type")
+        if call_type is not None and call_type != "function":
+            return f"Tool call '{tool_call_id}' has unsupported type"
+
         function = tool_call.get("function")
-        if not function or not isinstance(function, dict):
+        if not isinstance(function, dict):
             return f"Tool call '{tool_call_id}' missing or invalid 'function' field"
 
         func_name = function.get("name")
-        if not func_name or not isinstance(func_name, str):
+        if not isinstance(func_name, str) or not func_name.strip():
             return f"Tool call '{tool_call_id}' missing or invalid 'name' field"
 
         args = function.get("arguments")
@@ -549,7 +565,7 @@ class AgentOrchestrator:
             try:
                 parsed_args = json.loads(args)
             except json.JSONDecodeError as e:
-                return f"Tool call '{tool_call_id}' has Invalid JSON in arguments: {e}"
+                return f"Tool call '{tool_call_id}' has invalid JSON in arguments: {e}"
             if not isinstance(parsed_args, dict):
                 return f"Tool call '{tool_call_id}' arguments must be a JSON object"
         elif not isinstance(args, dict):
