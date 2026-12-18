@@ -128,8 +128,6 @@ class BaseTool(ABC):
                 continue
 
             value = self._validate_type(arguments[arg_name], arg_schema, arg_name)
-            if arg_schema.enum is not None and value not in arg_schema.enum:
-                raise ValueError(f"Argument '{arg_name}' must be one of {arg_schema.enum}")
             validated[arg_name] = value
         return validated
 
@@ -186,6 +184,11 @@ class BaseTool(ABC):
                     elif nested_schema.default is not None:
                         nested[key] = nested_schema.default
                 value = nested
+
+        # Validate enum constraint after type validation for all levels
+        if arg_schema.enum is not None and value not in arg_schema.enum:
+            raise ValueError(f"Argument '{arg_name}' must be one of {arg_schema.enum}")
+
         return value
 
     @staticmethod

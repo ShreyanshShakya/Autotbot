@@ -1245,6 +1245,643 @@ class TestFix5ArgumentValidation:
         result = await orchestrator.execute("Calculate 1 + 1")
         assert result.tool_executions[0].success is True
 
+    # --- Enum validation regression tests ---
+
+    @pytest.mark.asyncio
+    async def test_valid_top_level_enum_accepted(
+        self, mock_llm_client: AsyncMock, mock_settings: Settings
+    ) -> None:
+        """Test valid top-level enum value is accepted."""
+
+        # We need a tool with enum constraints - create a custom tool
+        class EnumTool(BaseTool):
+            @property
+            def name(self) -> str:
+                return "enum_tool"
+
+            @property
+            def description(self) -> str:
+                return "Tool with enum constraint"
+
+            @property
+            def permission(self) -> ToolPermission:
+                return ToolPermission.READ
+
+            @property
+            def approval(self) -> ToolApproval:
+                return ToolApproval.NONE
+
+            def get_schema(self) -> ToolSchema:
+                return ToolSchema(
+                    name=self.name,
+                    description=self.description,
+                    arguments={
+                        "color": ToolArgumentSchema(
+                            type="string",
+                            description="Color choice",
+                            required=True,
+                            enum=["red", "green", "blue"],
+                        ),
+                    },
+                    permission=self.permission,
+                    approval=self.approval,
+                )
+
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+                return ToolResult(success=True, data={"color": arguments["color"]})
+
+        # Register the custom tool
+        from app.tools.registry import get_registry
+
+        registry = get_registry()
+        registry.register(EnumTool())
+
+        try:
+            mock_llm_client.chat_completion.side_effect = [
+                LLMResponse(
+                    content=None,
+                    tool_calls=[
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "enum_tool", "arguments": '{"color": "red"}'},
+                        }
+                    ],
+                    finish_reason="tool_calls",
+                ),
+                LLMResponse(content="Selected red", tool_calls=None, finish_reason="stop"),
+            ]
+
+            orch = AgentOrchestrator(
+                llm_client=mock_llm_client,
+                registry=registry,
+                settings=mock_settings,
+            )
+
+            result = await orch.execute("Use red color")
+            assert result.status == ExecutionStatus.COMPLETED
+            assert result.tool_executions[0].success is True
+            assert result.tool_executions[0].arguments["color"] == "red"
+        finally:
+            # Clean up
+            from app.tools.registry import get_registry
+
+            get_registry().unregister("enum_tool")
+
+    @pytest.mark.asyncio
+    async def test_invalid_top_level_enum_rejected(
+        self, mock_llm_client: AsyncMock, mock_settings: Settings
+    ) -> None:
+        """Test invalid top-level enum value is rejected."""
+
+        class EnumTool(BaseTool):
+            @property
+            def name(self) -> str:
+                return "enum_tool"
+
+            @property
+            def description(self) -> str:
+                return "Tool with enum constraint"
+
+            @property
+            def permission(self) -> ToolPermission:
+                return ToolPermission.READ
+
+            @property
+            def approval(self) -> ToolApproval:
+                return ToolApproval.NONE
+
+            def get_schema(self) -> ToolSchema:
+                return ToolSchema(
+                    name=self.name,
+                    description=self.description,
+                    arguments={
+                        "color": ToolArgumentSchema(
+                            type="string",
+                            description="Color choice",
+                            required=True,
+                            enum=["red", "green", "blue"],
+                        ),
+                    },
+                    permission=self.permission,
+                    approval=self.approval,
+                )
+
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+                return ToolResult(success=True, data={"color": arguments["color"]})
+
+        registry = ToolRegistry()
+        registry.register(EnumTool())
+        orch = AgentOrchestrator(
+            llm_client=mock_llm_client,
+            registry=registry,
+            settings=mock_settings,
+        )
+
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "enum_tool", "arguments": '{"color": "yellow"}'},
+                    }
+                ],
+                finish_reason="tool_calls",
+            ),
+            LLMResponse(content="Invalid color", tool_calls=None, finish_reason="stop"),
+        ]
+
+        result = await orch.execute("Use yellow color")
+        assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
+        assert "must be one of" in result.tool_executions[0].error.lower()
+
+    @pytest.mark.asyncio
+    async def test_valid_nested_object_enum_accepted(
+        self, mock_llm_client: AsyncMock, mock_settings: Settings
+    ) -> None:
+        """Test valid nested object enum value is accepted."""
+
+        class NestedEnumTool(BaseTool):
+            @property
+            def name(self) -> str:
+                return "nested_enum_tool"
+
+            @property
+            def description(self) -> str:
+                return "Tool with nested object enum constraint"
+
+            @property
+            def permission(self) -> ToolPermission:
+                return ToolPermission.READ
+
+            @property
+            def approval(self) -> ToolApproval:
+                return ToolApproval.NONE
+
+            def get_schema(self) -> ToolSchema:
+                return ToolSchema(
+                    name=self.name,
+                    description=self.description,
+                    arguments={
+                        "config": ToolArgumentSchema(
+                            type="object",
+                            description="Configuration object",
+                            required=True,
+                            properties={
+                                "mode": ToolArgumentSchema(
+                                    type="string",
+                                    description="Mode setting",
+                                    required=True,
+                                    enum=["fast", "slow", "auto"],
+                                ),
+                            },
+                        ),
+                    },
+                    permission=self.permission,
+                    approval=self.approval,
+                )
+
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+                return ToolResult(success=True, data=arguments)
+
+        registry = ToolRegistry()
+        registry.register(NestedEnumTool())
+        orch = AgentOrchestrator(
+            llm_client=mock_llm_client,
+            registry=registry,
+            settings=mock_settings,
+        )
+
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "nested_enum_tool",
+                            "arguments": '{"config": {"mode": "fast"}}',
+                        },
+                    }
+                ],
+                finish_reason="tool_calls",
+            ),
+            LLMResponse(content="Fast mode", tool_calls=None, finish_reason="stop"),
+        ]
+
+        result = await orch.execute("Use fast mode")
+        assert result.status == ExecutionStatus.COMPLETED
+        assert result.tool_executions[0].success is True
+        assert result.tool_executions[0].arguments["config"]["mode"] == "fast"
+
+    @pytest.mark.asyncio
+    async def test_invalid_nested_object_enum_rejected(
+        self, mock_llm_client: AsyncMock, mock_settings: Settings
+    ) -> None:
+        """Test invalid nested object enum value is rejected."""
+
+        class NestedEnumTool(BaseTool):
+            @property
+            def name(self) -> str:
+                return "nested_enum_tool"
+
+            @property
+            def description(self) -> str:
+                return "Tool with nested object enum constraint"
+
+            @property
+            def permission(self) -> ToolPermission:
+                return ToolPermission.READ
+
+            @property
+            def approval(self) -> ToolApproval:
+                return ToolApproval.NONE
+
+            def get_schema(self) -> ToolSchema:
+                return ToolSchema(
+                    name=self.name,
+                    description=self.description,
+                    arguments={
+                        "config": ToolArgumentSchema(
+                            type="object",
+                            description="Configuration object",
+                            required=True,
+                            properties={
+                                "mode": ToolArgumentSchema(
+                                    type="string",
+                                    description="Mode setting",
+                                    required=True,
+                                    enum=["fast", "slow", "auto"],
+                                ),
+                            },
+                        ),
+                    },
+                    permission=ToolPermission.READ,
+                    approval=ToolApproval.NONE,
+                )
+
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+                return ToolResult(success=True, data=arguments)
+
+        registry = ToolRegistry()
+        registry.register(NestedEnumTool())
+        orch = AgentOrchestrator(
+            llm_client=mock_llm_client,
+            registry=registry,
+            settings=mock_settings,
+        )
+
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "nested_enum_tool",
+                            "arguments": '{"config": {"mode": "turbo"}}',
+                        },
+                    }
+                ],
+                finish_reason="tool_calls",
+            ),
+            LLMResponse(content="Invalid mode", tool_calls=None, finish_reason="stop"),
+        ]
+
+        result = await orch.execute("Use turbo mode")
+        assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
+        assert "must be one of" in result.tool_executions[0].error.lower()
+
+    @pytest.mark.asyncio
+    async def test_valid_array_item_enum_accepted(
+        self, mock_llm_client: AsyncMock, mock_settings: Settings
+    ) -> None:
+        """Test valid array item enum value is accepted."""
+
+        class ArrayEnumTool(BaseTool):
+            @property
+            def name(self) -> str:
+                return "array_enum_tool"
+
+            @property
+            def description(self) -> str:
+                return "Tool with array item enum constraint"
+
+            @property
+            def permission(self) -> ToolPermission:
+                return ToolPermission.READ
+
+            @property
+            def approval(self) -> ToolApproval:
+                return ToolApproval.NONE
+
+            def get_schema(self) -> ToolSchema:
+                return ToolSchema(
+                    name=self.name,
+                    description=self.description,
+                    arguments={
+                        "colors": ToolArgumentSchema(
+                            type="array",
+                            description="List of colors",
+                            required=True,
+                            items=ToolArgumentSchema(
+                                type="string",
+                                description="Color item",
+                                enum=["red", "green", "blue"],
+                            ),
+                        ),
+                    },
+                    permission=ToolPermission.READ,
+                    approval=ToolApproval.NONE,
+                )
+
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+                return ToolResult(success=True, data=arguments)
+
+        registry = ToolRegistry()
+        registry.register(ArrayEnumTool())
+        orch = AgentOrchestrator(
+            llm_client=mock_llm_client,
+            registry=registry,
+            settings=mock_settings,
+        )
+
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "array_enum_tool",
+                            "arguments": '{"colors": ["red", "blue"]}',
+                        },
+                    }
+                ],
+                finish_reason="tool_calls",
+            ),
+            LLMResponse(content="Red and blue", tool_calls=None, finish_reason="stop"),
+        ]
+
+        result = await orch.execute("Use red and blue")
+        assert result.status == ExecutionStatus.COMPLETED
+        assert result.tool_executions[0].success is True
+        assert result.tool_executions[0].arguments["colors"] == ["red", "blue"]
+
+    @pytest.mark.asyncio
+    async def test_invalid_array_item_enum_rejected(
+        self, mock_llm_client: AsyncMock, mock_settings: Settings
+    ) -> None:
+        """Test invalid array item enum value is rejected."""
+
+        class ArrayEnumTool(BaseTool):
+            @property
+            def name(self) -> str:
+                return "array_enum_tool"
+
+            @property
+            def description(self) -> str:
+                return "Tool with array item enum constraint"
+
+            @property
+            def permission(self) -> ToolPermission:
+                return ToolPermission.READ
+
+            @property
+            def approval(self) -> ToolApproval:
+                return ToolApproval.NONE
+
+            def get_schema(self) -> ToolSchema:
+                return ToolSchema(
+                    name=self.name,
+                    description=self.description,
+                    arguments={
+                        "colors": ToolArgumentSchema(
+                            type="array",
+                            description="List of colors",
+                            required=True,
+                            items=ToolArgumentSchema(
+                                type="string",
+                                description="Color item",
+                                enum=["red", "green", "blue"],
+                            ),
+                        ),
+                    },
+                    permission=ToolPermission.READ,
+                    approval=ToolApproval.NONE,
+                )
+
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+                return ToolResult(success=True, data=arguments)
+
+        registry = ToolRegistry()
+        registry.register(ArrayEnumTool())
+        orch = AgentOrchestrator(
+            llm_client=mock_llm_client,
+            registry=registry,
+            settings=mock_settings,
+        )
+
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "array_enum_tool",
+                            "arguments": '{"colors": ["red", "yellow"]}',
+                        },
+                    }
+                ],
+                finish_reason="tool_calls",
+            ),
+            LLMResponse(content="Invalid color", tool_calls=None, finish_reason="stop"),
+        ]
+
+        result = await orch.execute("Use red and yellow")
+        assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
+        assert "must be one of" in result.tool_executions[0].error.lower()
+
+    @pytest.mark.asyncio
+    async def test_nested_object_in_array_enum_enforced(
+        self, mock_llm_client: AsyncMock, mock_settings: Settings
+    ) -> None:
+        """Test nested object inside an array enforces its enum constraints."""
+
+        class NestedArrayEnumTool(BaseTool):
+            @property
+            def name(self) -> str:
+                return "nested_array_enum_tool"
+
+            @property
+            def description(self) -> str:
+                return "Tool with nested object in array enum constraint"
+
+            @property
+            def permission(self) -> ToolPermission:
+                return ToolPermission.READ
+
+            @property
+            def approval(self) -> ToolApproval:
+                return ToolApproval.NONE
+
+            def get_schema(self) -> ToolSchema:
+                return ToolSchema(
+                    name=self.name,
+                    description=self.description,
+                    arguments={
+                        "items": ToolArgumentSchema(
+                            type="array",
+                            description="List of items with mode",
+                            required=True,
+                            items=ToolArgumentSchema(
+                                type="object",
+                                description="Item with mode",
+                                required=True,
+                                properties={
+                                    "mode": ToolArgumentSchema(
+                                        type="string",
+                                        description="Mode",
+                                        required=True,
+                                        enum=["fast", "slow"],
+                                    ),
+                                },
+                            ),
+                        ),
+                    },
+                    permission=ToolPermission.READ,
+                    approval=ToolApproval.NONE,
+                )
+
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+                return ToolResult(success=True, data=arguments)
+
+        registry = ToolRegistry()
+        registry.register(NestedArrayEnumTool())
+        orch = AgentOrchestrator(
+            llm_client=mock_llm_client,
+            registry=registry,
+            settings=mock_settings,
+        )
+
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "nested_array_enum_tool",
+                            "arguments": '{"items": [{"mode": "fast"}, {"mode": "slow"}]}',
+                        },
+                    }
+                ],
+                finish_reason="tool_calls",
+            ),
+            LLMResponse(content="Fast and slow", tool_calls=None, finish_reason="stop"),
+        ]
+
+        result = await orch.execute("Use fast and slow items")
+        assert result.status == ExecutionStatus.COMPLETED
+        assert result.tool_executions[0].success is True
+        assert result.tool_executions[0].arguments["items"] == [{"mode": "fast"}, {"mode": "slow"}]
+
+    @pytest.mark.asyncio
+    async def test_invalid_nested_object_in_array_enum_rejected(
+        self, mock_llm_client: AsyncMock, mock_settings: Settings
+    ) -> None:
+        """Test invalid nested object in array enum is rejected."""
+
+        class NestedArrayEnumTool(BaseTool):
+            @property
+            def name(self) -> str:
+                return "nested_array_enum_tool"
+
+            @property
+            def description(self) -> str:
+                return "Tool with nested object in array enum constraint"
+
+            @property
+            def permission(self) -> ToolPermission:
+                return ToolPermission.READ
+
+            @property
+            def approval(self) -> ToolApproval:
+                return ToolApproval.NONE
+
+            def get_schema(self) -> ToolSchema:
+                return ToolSchema(
+                    name=self.name,
+                    description=self.description,
+                    arguments={
+                        "items": ToolArgumentSchema(
+                            type="array",
+                            description="List of items with mode",
+                            required=True,
+                            items=ToolArgumentSchema(
+                                type="object",
+                                description="Item with mode",
+                                required=True,
+                                properties={
+                                    "mode": ToolArgumentSchema(
+                                        type="string",
+                                        description="Mode",
+                                        required=True,
+                                        enum=["fast", "slow"],
+                                    ),
+                                },
+                            ),
+                        ),
+                    },
+                    permission=ToolPermission.READ,
+                    approval=ToolApproval.NONE,
+                )
+
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+                return ToolResult(success=True, data=arguments)
+
+        registry = ToolRegistry()
+        registry.register(NestedArrayEnumTool())
+        orch = AgentOrchestrator(
+            llm_client=mock_llm_client,
+            registry=registry,
+            settings=mock_settings,
+        )
+
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "nested_array_enum_tool",
+                            "arguments": '{"items": [{"mode": "fast"}, {"mode": "turbo"}]}',
+                        },
+                    }
+                ],
+                finish_reason="tool_calls",
+            ),
+            LLMResponse(content="Invalid mode", tool_calls=None, finish_reason="stop"),
+        ]
+
+        result = await orch.execute("Use fast and turbo")
+        assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
+        assert "must be one of" in result.tool_executions[0].error.lower()
+
 
 class TestExistingGuarantees:
     """Tests to verify existing guarantees remain intact."""
