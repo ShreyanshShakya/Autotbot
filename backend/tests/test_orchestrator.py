@@ -530,10 +530,7 @@ class TestInvalidToolCallStructure:
         assert result.tool_executions[0].success is False
         assert "missing or invalid 'id' field" in result.tool_executions[0].error
         assert len(mock_llm_client.chat_completion.call_args_list) == 1
-        assert all(
-            message.get("tool_calls") is None
-            for message in result.conversation_history
-        )
+        assert all(message.get("tool_calls") is None for message in result.conversation_history)
         assert all(message["role"] != "tool" for message in result.conversation_history)
 
     @pytest.mark.asyncio
@@ -555,9 +552,12 @@ class TestInvalidToolCallStructure:
         result = await orchestrator.execute("Test")
 
         assert result.status == ExecutionStatus.ERROR
+        assert result.error is not None
         assert "missing or invalid 'id' field" in result.error
         assert len(mock_llm_client.chat_completion.call_args_list) == 1
-        assert all(message["role"] != "assistant" for message in result.conversation_history)
+        assert all(
+            message["role"] != "assistant" for message in result.conversation_history
+        )
 
     @pytest.mark.asyncio
     async def test_malformed_batch_rejects_valid_sibling_before_execution(
@@ -587,10 +587,13 @@ class TestInvalidToolCallStructure:
         result = await orchestrator.execute("Test")
 
         assert result.status == ExecutionStatus.ERROR
+        assert result.error is not None
         assert "invalid 'function' field" in result.error
         assert len(result.tool_executions) == 1
         assert result.tool_executions[0].success is False
-        assert all(message["role"] != "assistant" for message in result.conversation_history)
+        assert all(
+            message["role"] != "assistant" for message in result.conversation_history
+        )
         assert all(message["role"] != "tool" for message in result.conversation_history)
         assert len(mock_llm_client.chat_completion.call_args_list) == 1
 
