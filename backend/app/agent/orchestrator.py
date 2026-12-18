@@ -136,9 +136,36 @@ class AgentOrchestrator:
                 )
                 messages.append(assistant_message)
 
-                # Execute each tool call
+                # Execute each tool call with validation
                 for tool_call in response.tool_calls:
                     tool_call_id = tool_call.get("id", f"call_{iterations}_{len(tool_executions)}")
+
+                    # Validate tool call structure
+                    validation_error = self._validate_tool_call(tool_call, tool_call_id)
+                    if validation_error:
+                        # Create error result for malformed tool call
+                        execution_summary = ToolExecutionSummary(
+                            tool_name="unknown",
+                            arguments={},
+                            success=False,
+                            error=validation_error,
+                        )
+                        tool_executions.append(execution_summary)
+
+                        # Add tool response with error to conversation
+                        tool_response = LLMMessage(
+                            role="tool",
+                            tool_call_id=tool_call.get("id", "unknown"),
+                            content=json.dumps(
+                                {
+                                    "success": False,
+                                    "error": validation_error,
+                                }
+                            ),
+                        )
+                        messages.append(tool_response)
+                        continue
+
                     tool_result, execution_summary, pending_action = await self._process_tool_call(
                         tool_call
                     )
@@ -493,6 +520,42 @@ class AgentOrchestrator:
                 }
             )
         return history
+
+    def _validate_tool_call(self, tool_call: dict[str, Any], tool_call_id: str) -> str | None:
+        """Validate a single tool call structure.
+
+        Returns:
+            Error message string if invalid, None if valid.
+        """
+        if not isinstance(tool_call, dict):
+            return f"Tool call must be a dictionary, got {type(tool_call).__name__}"
+
+        if not tool_call_id or not isinstance(tool_call_id, str):
+            return "Tool call missing or invalid 'id' field"
+
+        function = tool_call.get("function")
+        if not function or not isinstance(function, dict):
+            return f"Tool call '{tool_call_id}' missing or invalid 'function' field"
+
+        func_name = function.get("name")
+        if not func_name or not isinstance(func_name, str):
+            return f"Tool call '{tool_call_id}' missing or invalid 'name' field"
+
+        args = function.get("arguments")
+        if args is None:
+            return f"Tool call '{tool_call_id}' missing 'arguments' field"
+
+        if isinstance(args, str):
+            try:
+                parsed_args = json.loads(args)
+            except json.JSONDecodeError as e:
+                return f"Tool call '{tool_call_id}' has Invalid JSON in arguments: {e}"
+            if not isinstance(parsed_args, dict):
+                return f"Tool call '{tool_call_id}' arguments must be a JSON object"
+        elif not isinstance(args, dict):
+            return f"Tool call '{tool_call_id}' arguments must be a JSON string or object"
+
+        return None
 
 
 def get_orchestrator(

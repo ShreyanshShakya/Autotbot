@@ -221,7 +221,14 @@ class CalculatorTool(BaseTool):
                     raise ValueError("Zero cannot be raised to a negative power")
             elif func_name == "round" and len(args) == 2:
                 # Ensure second argument is integer if provided
-                rounded_args: tuple[float, int] = (args[0], int(args[1]))
+                precision = args[1]
+                if not isinstance(precision, int):
+                    # Check if it's a float that represents an integer
+                    if isinstance(precision, float) and not precision.is_integer():
+                        raise ValueError("round() precision must be an integer")
+                    # Convert float that is an integer (e.g., 2.0) to int
+                    precision = int(precision)
+                rounded_args: tuple[float, int] = (args[0], precision)
 
             try:
                 if func_name == "round" and len(args) == 2:

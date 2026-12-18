@@ -124,7 +124,11 @@ class BaseTool(ABC):
                 if arg_schema.required:
                     raise ValueError(f"Required argument '{arg_name}' is missing")
                 if arg_schema.default is not None:
-                    validated[arg_name] = arg_schema.default
+                    # Validate default value through _validate_type to enforce
+                    # type/enum constraints
+                    validated[arg_name] = self._validate_type(
+                        arg_schema.default, arg_schema, arg_name
+                    )
                 continue
 
             value = self._validate_type(arguments[arg_name], arg_schema, arg_name)
@@ -141,6 +145,9 @@ class BaseTool(ABC):
         if value is None:
             if arg_schema.required:
                 raise ValueError(f"Required argument '{arg_name}' cannot be null")
+            # For optional None values, still validate enum constraints if present
+            if arg_schema.enum is not None and None not in arg_schema.enum:
+                raise ValueError(f"Argument '{arg_name}' must be one of {arg_schema.enum}")
             return None
 
         if expected == "string" and not isinstance(value, str):
@@ -182,7 +189,11 @@ class BaseTool(ABC):
                     elif nested_schema.required:
                         raise ValueError(f"Required argument '{arg_name}.{key}' is missing")
                     elif nested_schema.default is not None:
-                        nested[key] = nested_schema.default
+                        # Validate nested default value through _validate_type to
+                        # enforce type/enum constraints
+                        nested[key] = self._validate_type(
+                            nested_schema.default, nested_schema, f"{arg_name}.{key}"
+                        )
                 value = nested
 
         # Validate enum constraint after type validation for all levels
