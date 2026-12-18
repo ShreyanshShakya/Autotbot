@@ -561,14 +561,10 @@ class AgentOrchestrator:
         if args is None:
             return f"Tool call '{tool_call_id}' missing 'arguments' field"
 
-        if isinstance(args, str):
-            try:
-                parsed_args = json.loads(args)
-            except json.JSONDecodeError as e:
-                return f"Tool call '{tool_call_id}' has invalid JSON in arguments: {e}"
-            if not isinstance(parsed_args, dict):
-                return f"Tool call '{tool_call_id}' arguments must be a JSON object"
-        elif not isinstance(args, dict):
+        # JSON decoding and object-shape validation remain in
+        # _process_tool_call so malformed JSON can be returned as a normal
+        # tool error without corrupting the assistant/tool message protocol.
+        if not isinstance(args, (str, dict)):
             return f"Tool call '{tool_call_id}' arguments must be a JSON string or object"
 
         return None
