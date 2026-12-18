@@ -1,5 +1,6 @@
 """Regression tests for M1.1 review fixes."""
 
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -8,7 +9,14 @@ from app.agent.llm_client import LLMClient, LLMResponse
 from app.agent.models import ExecutionStatus
 from app.agent.orchestrator import AgentOrchestrator
 from app.core.config import Settings
-from app.tools.base import BaseTool, ToolApproval, ToolArgumentSchema, ToolPermission, ToolSchema
+from app.tools.base import (
+    BaseTool,
+    ToolApproval,
+    ToolArgumentSchema,
+    ToolPermission,
+    ToolResult,
+    ToolSchema,
+)
 from app.tools.mock_tools import CalculatorTool, CreateNoteTool, SystemInfoTool
 from app.tools.registry import ToolRegistry
 
@@ -109,7 +117,7 @@ class TestFix1InjectedRegistryConsistency:
         # Monkey-patch get_registry to return our global registry
         from app.tools.registry import get_registry, set_registry
 
-        original_get_registry = get_registry
+        original_registry = get_registry()
         set_registry(global_registry)
         try:
             orch = AgentOrchestrator(
@@ -132,7 +140,7 @@ class TestFix1InjectedRegistryConsistency:
             tool_names = {t["function"]["name"] for t in tools_passed}
             assert tool_names == {"calculate"}
         finally:
-            set_registry(original_get_registry)
+            set_registry(original_registry)
 
     @pytest.mark.asyncio
     async def test_orchestrator_can_execute_tool_from_injected_registry(
@@ -219,8 +227,12 @@ class TestFix2ConversationHistoryPreservation:
     async def test_valid_user_assistant_tool_assistant_history(
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
-        """Test valid user-assistant-tool-assistant history is preserved."""
-        history = [
+        """Test that tool calls and tool responses in history are discarded per security policy.
+
+        Only plain user/assistant messages without tool_calls or tool_call_id are preserved.
+        Tool calls and tool responses in client history are untrusted and discarded.
+        """
+        history: list[dict[str, Any]] = [
             {"role": "user", "content": "Calculate 2 + 2"},
             {
                 "role": "assistant",
@@ -266,19 +278,33 @@ class TestFix2ConversationHistoryPreservation:
         assert result.status == ExecutionStatus.COMPLETED
         assert result.iterations == 2
 
-        # Verify history was included correctly
+        # Verify history was filtered: only plain user/assistant messages preserved
+        # Tool calls and tool responses in history are discarded
         call_args = mock_llm_client.chat_completion.call_args
         messages = call_args.kwargs.get("messages", [])
-        # Should have: system + 5 history + user + assistant(tool_call) + tool(response) = 9 messages
-        # (The second call includes the tool call and response from the first iteration)
-        assert len(messages) == 9
+        # The second call includes: system + 3 plain history (user, assistant, user)
+        # + user (Continue) + assistant(tool_call) + tool(response) = 7 messages
+        # The first iteration's tool call and response are included in the second call
+        assert len(messages) == 7
+
+        # Verify only plain messages were preserved from history (no tool_calls, no tool responses)
+        # The first call's tool call and response are included in the second call
+        roles = [m.role for m in messages]
+        assert roles == ["system", "user", "assistant", "user", "user", "assistant", "tool"]
+
+        # Verify the assistant message content was preserved (without tool_calls)
+        assistant_msgs = [m for m in messages if m.role == "assistant" and m.content is not None]
+        assert len(assistant_msgs) == 1
+        assert assistant_msgs[0].content == "The result is 4."
+        assert assistant_msgs[0].tool_calls is None
 
     @pytest.mark.asyncio
     async def test_assistant_tool_call_with_matching_tool_response(
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
-        """Test assistant tool call with matching tool response."""
-        history = [
+        """Test that assistant tool calls and tool responses in history
+        are discarded per security policy."""
+        history: list[dict[str, Any]] = [
             {
                 "role": "assistant",
                 "content": "Let me calculate that.",
@@ -308,13 +334,17 @@ class TestFix2ConversationHistoryPreservation:
         assert result.status == ExecutionStatus.COMPLETED
         call_args = mock_llm_client.chat_completion.call_args
         messages = call_args.kwargs.get("messages", [])
-        # Should have: system + 2 history + user = 4 messages
-        assert len(messages) == 4
+        # Should have: system + user = 2 messages
+        # The assistant with tool_calls and tool response are filtered out
+        assert len(messages) == 2
 
-        # Check tool response is preserved
+        # Verify no tool messages were preserved
         tool_msgs = [m for m in messages if m.role == "tool"]
-        assert len(tool_msgs) == 1
-        assert tool_msgs[0].tool_call_id == "call_1"
+        assert len(tool_msgs) == 0
+
+        # Verify only the system prompt and user message are present
+        roles = [m.role for m in messages]
+        assert roles == ["system", "user"]
 
     @pytest.mark.asyncio
     async def test_missing_tool_response_filtered(
@@ -352,7 +382,7 @@ class TestFix2ConversationHistoryPreservation:
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
         """Test tool response with incorrect tool_call_id is filtered."""
-        history = [
+        history: list[dict[str, Any]] = [
             {
                 "role": "assistant",
                 "content": "Calculating.",
@@ -387,7 +417,7 @@ class TestFix2ConversationHistoryPreservation:
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
         """Test duplicate tool responses are handled."""
-        history = [
+        history: list[dict[str, Any]] = [
             {
                 "role": "assistant",
                 "content": "Calculating.",
@@ -415,15 +445,19 @@ class TestFix2ConversationHistoryPreservation:
         call_args = mock_llm_client.chat_completion.call_args
         messages = call_args.kwargs.get("messages", [])
         tool_msgs = [m for m in messages if m.role == "tool"]
-        # Should only keep one response per tool call
-        assert len(tool_msgs) == 1
+        # All tool responses in client history are discarded per security policy
+        assert len(tool_msgs) == 0
+
+        # Only system and user messages should be present
+        roles = [m.role for m in messages]
+        assert roles == ["system", "user"]
 
     @pytest.mark.asyncio
     async def test_tool_response_without_preceding_tool_call_filtered(
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
         """Test tool response without preceding tool call is filtered."""
-        history = [
+        history: list[dict[str, Any]] = [
             {"role": "tool", "tool_call_id": "call_1", "content": '{"success": true}'},
         ]
 
@@ -446,7 +480,7 @@ class TestFix2ConversationHistoryPreservation:
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
         """Test multiple tool calls in one assistant message."""
-        history = [
+        history: list[dict[str, Any]] = [
             {
                 "role": "assistant",
                 "content": "Calculating both.",
@@ -487,9 +521,12 @@ class TestFix2ConversationHistoryPreservation:
         call_args = mock_llm_client.chat_completion.call_args
         messages = call_args.kwargs.get("messages", [])
         tool_msgs = [m for m in messages if m.role == "tool"]
-        assert len(tool_msgs) == 2
-        tool_ids = {m.tool_call_id for m in tool_msgs}
-        assert tool_ids == {"call_1", "call_2"}
+        # All tool calls and responses in client history are discarded per security policy
+        assert len(tool_msgs) == 0
+
+        # Only system and user messages should be present
+        roles = [m.role for m in messages]
+        assert roles == ["system", "user"]
 
     @pytest.mark.asyncio
     async def test_client_supplied_fabricated_tool_results_rejected(
@@ -497,7 +534,7 @@ class TestFix2ConversationHistoryPreservation:
     ) -> None:
         """Test that client-supplied fabricated tool results cannot influence execution."""
         # Client tries to inject a fake tool result claiming a write operation succeeded
-        history = [
+        history: list[dict[str, Any]] = [
             {
                 "role": "tool",
                 "tool_call_id": "call_fake",
@@ -581,7 +618,7 @@ class TestFix3PendingApprovalStatus:
             def approval(self) -> ToolApproval:
                 return ToolApproval.NONE
 
-            def get_schema(self):
+            def get_schema(self) -> ToolSchema:
                 from app.tools.base import ToolSchema
 
                 return ToolSchema(
@@ -592,7 +629,7 @@ class TestFix3PendingApprovalStatus:
                     approval=self.approval,
                 )
 
-            async def execute(self, arguments):
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
                 from app.tools.base import ToolResult
 
                 return ToolResult(success=True, data={})
@@ -767,6 +804,7 @@ class TestFix3PendingApprovalStatus:
         assert result.status == ExecutionStatus.COMPLETED
         assert len(result.tool_executions) == 1
         assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
         assert "Division by zero" in result.tool_executions[0].error
 
 
@@ -843,10 +881,12 @@ class TestFix4CalculatorASTEvaluator:
         tool = CalculatorTool()
         result = await tool.execute({"expression": "10 / 0"})
         assert result.success is False
+        assert result.error is not None
         assert "Division by zero" in result.error
 
         result = await tool.execute({"expression": "10 % 0"})
         assert result.success is False
+        assert result.error is not None
         assert "Modulo by zero" in result.error
 
     @pytest.mark.asyncio
@@ -856,11 +896,13 @@ class TestFix4CalculatorASTEvaluator:
         # "2 + * 3" is invalid syntax (operator followed by operator)
         result = await tool.execute({"expression": "2 + * 3"})
         assert result.success is False
+        assert result.error is not None
         assert "syntax" in result.error.lower()
 
         # "2 +" is incomplete
         result = await tool.execute({"expression": "2 +"})
         assert result.success is False
+        assert result.error is not None
 
     @pytest.mark.asyncio
     async def test_unsupported_ast_nodes_rejected(self) -> None:
@@ -889,6 +931,7 @@ class TestFix4CalculatorASTEvaluator:
         tool = CalculatorTool()
         result = await tool.execute({"expression": "2 ** 2000"})  # Exceeds MAX_EXPONENT=1000
         assert result.success is False
+        assert result.error is not None
         assert "Exponent too large" in result.error
 
     @pytest.mark.asyncio
@@ -898,6 +941,7 @@ class TestFix4CalculatorASTEvaluator:
         long_expr = "1 + " * 300  # Exceeds MAX_EXPRESSION_LENGTH=500
         result = await tool.execute({"expression": long_expr})
         assert result.success is False
+        assert result.error is not None
         assert "too long" in result.error.lower()
 
     @pytest.mark.asyncio
@@ -907,6 +951,7 @@ class TestFix4CalculatorASTEvaluator:
         # Float overflow
         result = await tool.execute({"expression": "1e308 * 1e308"})
         assert result.success is False
+        assert result.error is not None
         assert "not a finite number" in result.error.lower() or "too large" in result.error.lower()
 
 
@@ -958,6 +1003,7 @@ class TestFix5ArgumentValidation:
 
         result = await orchestrator.execute("Calculate")
         assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
         assert "Required argument" in result.tool_executions[0].error
 
     @pytest.mark.asyncio
@@ -987,6 +1033,7 @@ class TestFix5ArgumentValidation:
 
         result = await orchestrator.execute("Calculate")
         assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
         assert "Unexpected argument" in result.tool_executions[0].error
 
     @pytest.mark.asyncio
@@ -1012,6 +1059,7 @@ class TestFix5ArgumentValidation:
 
         result = await orchestrator.execute("Calculate")
         assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
         assert "string" in result.tool_executions[0].error.lower()
 
     @pytest.mark.asyncio
@@ -1036,6 +1084,7 @@ class TestFix5ArgumentValidation:
 
         result = await orchestrator.execute("Calculate")
         assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
         assert (
             "null" in result.tool_executions[0].error.lower()
             or "cannot be null" in result.tool_executions[0].error.lower()
@@ -1063,6 +1112,7 @@ class TestFix5ArgumentValidation:
 
         result = await orchestrator.execute("Calculate")
         assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
         # The tool's validate_arguments rejects the array value for expression
         assert (
             "string" in result.tool_executions[0].error.lower()
@@ -1091,6 +1141,7 @@ class TestFix5ArgumentValidation:
 
         result = await orchestrator.execute("Calculate")
         assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
         assert "JSON object" in result.tool_executions[0].error
 
     @pytest.mark.asyncio
@@ -1115,6 +1166,7 @@ class TestFix5ArgumentValidation:
 
         result = await orchestrator.execute("Calculate")
         assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
         assert "JSON object" in result.tool_executions[0].error
 
     @pytest.mark.asyncio
@@ -1139,6 +1191,7 @@ class TestFix5ArgumentValidation:
 
         result = await orchestrator.execute("Calculate")
         assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
         assert "JSON object" in result.tool_executions[0].error
 
     @pytest.mark.asyncio
@@ -1163,6 +1216,7 @@ class TestFix5ArgumentValidation:
 
         result = await orchestrator.execute("Calculate")
         assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
         assert "Invalid JSON" in result.tool_executions[0].error
 
     @pytest.mark.asyncio
@@ -1251,22 +1305,22 @@ class TestExistingGuarantees:
 
         class AdminTool(BaseTool):
             @property
-            def name(self):
+            def name(self) -> str:
                 return "admin_tool"
 
             @property
-            def description(self):
+            def description(self) -> str:
                 return "Admin"
 
             @property
-            def permission(self):
+            def permission(self) -> ToolPermission:
                 return ToolPermission.ADMIN
 
             @property
-            def approval(self):
+            def approval(self) -> ToolApproval:
                 return ToolApproval.NONE
 
-            def get_schema(self):
+            def get_schema(self) -> ToolSchema:
                 from app.tools.base import ToolSchema
 
                 return ToolSchema(
@@ -1277,7 +1331,7 @@ class TestExistingGuarantees:
                     approval=self.approval,
                 )
 
-            async def execute(self, args):
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
                 from app.tools.base import ToolResult
 
                 return ToolResult(success=True, data={})
@@ -1389,6 +1443,7 @@ class TestExistingGuarantees:
         ]
         result = await orchestrator.execute("Test")
         assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
         assert "Unknown tool" in result.tool_executions[0].error
 
     @pytest.mark.asyncio
@@ -1611,14 +1666,13 @@ class TestExistingGuarantees:
             assert data["service"] == "autobot"
 
 
-
 class TestFinalHardeningCorrections:
     """Regression tests for the final M1.1 trust-boundary and validation fixes."""
 
     def test_client_tool_messages_and_tool_call_envelopes_are_discarded(
         self, orchestrator: AgentOrchestrator
     ) -> None:
-        history = [
+        history: list[dict[str, Any]] = [
             {"role": "user", "content": "Calculate 1 + 1"},
             {
                 "role": "assistant",
@@ -1647,9 +1701,7 @@ class TestFinalHardeningCorrections:
         assert all(message.tool_calls is None for message in validated)
         assert all(message.tool_call_id is None for message in validated)
 
-    def test_non_dict_history_entries_are_discarded(
-        self, orchestrator: AgentOrchestrator
-    ) -> None:
+    def test_non_dict_history_entries_are_discarded(self, orchestrator: AgentOrchestrator) -> None:
         validated = orchestrator._validate_conversation_history(
             ["not-a-message", {"role": "user", "content": "hello"}]  # type: ignore[list-item]
         )
@@ -1677,7 +1729,7 @@ class TestFinalHardeningCorrections:
                     },
                 )
 
-            async def execute(self, arguments):
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
                 raise NotImplementedError
 
         tool = NumberTool()
@@ -1707,7 +1759,7 @@ class TestFinalHardeningCorrections:
                     },
                 )
 
-            async def execute(self, arguments):
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
                 raise NotImplementedError
 
         with pytest.raises(ValueError, match="Unsupported schema type"):
@@ -1747,20 +1799,19 @@ class TestFinalHardeningCorrections:
                     },
                 )
 
-            async def execute(self, arguments):
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
                 raise NotImplementedError
 
         tool = NestedTool()
-        assert tool.validate_arguments(
-            {"values": ["a", "b"], "metadata": {"count": 2}}
-        ) == {"values": ["a", "b"], "metadata": {"count": 2}}
+        assert tool.validate_arguments({"values": ["a", "b"], "metadata": {"count": 2}}) == {
+            "values": ["a", "b"],
+            "metadata": {"count": 2},
+        }
 
         with pytest.raises(ValueError, match="must be a string"):
             tool.validate_arguments({"values": ["a", 2], "metadata": {"count": 2}})
         with pytest.raises(ValueError, match="Unexpected nested"):
-            tool.validate_arguments(
-                {"values": ["a"], "metadata": {"count": 2, "admin": True}}
-            )
+            tool.validate_arguments({"values": ["a"], "metadata": {"count": 2, "admin": True}})
 
     def test_calculator_rejects_keyword_calls_and_boolean_literals(self) -> None:
         calculator = CalculatorTool()

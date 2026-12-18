@@ -33,9 +33,7 @@ class ToolArgumentSchema(BaseModel):
     required: bool = Field(default=False, description="Whether argument is required")
     enum: list[Any] | None = Field(default=None, description="Allowed values")
     default: Any = Field(default=None, description="Default value")
-    items: ToolArgumentSchema | None = Field(
-        default=None, description="Schema for array elements"
-    )
+    items: ToolArgumentSchema | None = Field(default=None, description="Schema for array elements")
     properties: dict[str, ToolArgumentSchema] | None = Field(
         default=None, description="Schemas for object properties"
     )
@@ -131,9 +129,7 @@ class BaseTool(ABC):
 
             value = self._validate_type(arguments[arg_name], arg_schema, arg_name)
             if arg_schema.enum is not None and value not in arg_schema.enum:
-                raise ValueError(
-                    f"Argument '{arg_name}' must be one of {arg_schema.enum}"
-                )
+                raise ValueError(f"Argument '{arg_name}' must be one of {arg_schema.enum}")
             validated[arg_name] = value
         return validated
 
@@ -167,10 +163,7 @@ class BaseTool(ABC):
                 raise ValueError(f"Argument '{arg_name}' must be an array")
             item_schema = getattr(arg_schema, "items", None)
             if item_schema is not None:
-                value = [
-                    self._validate_type(item, item_schema, f"{arg_name}[]")
-                    for item in value
-                ]
+                value = [self._validate_type(item, item_schema, f"{arg_name}[]") for item in value]
         if expected == "object":
             if not isinstance(value, dict):
                 raise ValueError(f"Argument '{arg_name}' must be an object")
@@ -179,12 +172,15 @@ class BaseTool(ABC):
                 extra = set(value) - set(properties)
                 if extra:
                     raise ValueError(
-                        f"Unexpected nested argument(s) for '{arg_name}': {', '.join(sorted(extra))}"
+                        f"Unexpected nested argument(s) for '{arg_name}': "
+                        f"{', '.join(sorted(extra))}"
                     )
                 nested: dict[str, Any] = {}
                 for key, nested_schema in properties.items():
                     if key in value:
-                        nested[key] = self._validate_type(value[key], nested_schema, f"{arg_name}.{key}")
+                        nested[key] = self._validate_type(
+                            value[key], nested_schema, f"{arg_name}.{key}"
+                        )
                     elif nested_schema.required:
                         raise ValueError(f"Required argument '{arg_name}.{key}' is missing")
                     elif nested_schema.default is not None:
@@ -224,9 +220,7 @@ class BaseTool(ABC):
             name: self._argument_json_schema(argument)
             for name, argument in schema.arguments.items()
         }
-        required = [
-            name for name, argument in schema.arguments.items() if argument.required
-        ]
+        required = [name for name, argument in schema.arguments.items() if argument.required]
 
         return {
             "type": "function",

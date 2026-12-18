@@ -1,5 +1,7 @@
 """Tests for tool registry and base tool interface."""
 
+from typing import Any
+
 import pytest
 
 from app.core.exceptions import ToolNotFoundError, ToolRegistrationError
@@ -54,7 +56,7 @@ class SampleTool(BaseTool):
             approval=self.approval,
         )
 
-    async def execute(self, arguments: dict[str, any]) -> ToolResult:
+    async def execute(self, arguments: dict[str, Any]) -> ToolResult:
         input_text = arguments.get("input_text", "")
         max_length = arguments.get("max_length", 100)
         result = input_text[:max_length]
@@ -89,7 +91,7 @@ class WriteTool(BaseTool):
             approval=self.approval,
         )
 
-    async def execute(self, arguments: dict[str, any]) -> ToolResult:
+    async def execute(self, arguments: dict[str, Any]) -> ToolResult:
         return ToolResult(success=True, data={"written": True})
 
 

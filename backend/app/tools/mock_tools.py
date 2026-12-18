@@ -3,7 +3,8 @@
 import ast
 import math
 import operator
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from app.tools.base import (
     BaseTool,
@@ -59,7 +60,8 @@ class CalculatorTool(BaseTool):
     def description(self) -> str:
         return (
             "Perform safe arithmetic calculations. Supports basic operations: "
-            "+, -, *, /, %, **, parentheses, and basic functions like sqrt, pow, abs, min, max, round."
+            "+, -, *, /, %, **, parentheses, and basic functions like "
+            "sqrt, pow, abs, min, max, round."
         )
 
     @property

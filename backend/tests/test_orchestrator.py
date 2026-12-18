@@ -1,6 +1,7 @@
 """Tests for agent orchestrator."""
 
 import json
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -10,7 +11,7 @@ from app.agent.models import ExecutionStatus
 from app.agent.orchestrator import AgentOrchestrator
 from app.core.config import Settings
 from app.core.exceptions import ConfigurationError
-from app.tools.base import BaseTool, ToolApproval, ToolPermission
+from app.tools.base import BaseTool, ToolApproval, ToolPermission, ToolResult, ToolSchema
 from app.tools.mock_tools import CalculatorTool, CreateNoteTool, SystemInfoTool
 from app.tools.registry import ToolRegistry
 
@@ -306,7 +307,8 @@ class TestToolResultPassedBackToLLM:
         assert len(calls) == 2
 
         # Second call should have the tool result in messages
-        # Method is called with keyword args: chat_completion(messages=..., tools=..., tool_choice=...)
+        # Method is called with keyword args:
+        # chat_completion(messages=..., tools=..., tool_choice=...)
         second_call_kwargs = calls[1].kwargs
         second_call_messages = second_call_kwargs.get("messages", [])
         tool_messages = [m for m in second_call_messages if m.role == "tool"]
@@ -392,6 +394,7 @@ class TestUnknownToolHandling:
         assert len(result.tool_executions) == 1
         assert result.tool_executions[0].tool_name == "nonexistent_tool"
         assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
         assert "Unknown tool" in result.tool_executions[0].error
 
 
@@ -431,6 +434,7 @@ class TestMalformedJSONArguments:
         assert result.iterations == 2
         assert len(result.tool_executions) == 1
         assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
         assert "Invalid JSON" in result.tool_executions[0].error
 
 
@@ -471,6 +475,7 @@ class TestToolExecutionFailure:
         assert result.iterations == 2
         assert len(result.tool_executions) == 1
         assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
         assert "Division by zero" in result.tool_executions[0].error
 
 
@@ -530,6 +535,7 @@ class TestInvalidToolCallStructure:
         assert result.iterations == 2
         assert len(result.tool_executions) == 1
         assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
         assert "missing required 'id' field" in result.tool_executions[0].error
 
 
@@ -559,7 +565,8 @@ class TestConversationHistoryHandling:
 
         # Verify history was included in the call
         call_args = mock_llm_client.chat_completion.call_args
-        # Method is called with keyword args: chat_completion(messages=..., tools=..., tool_choice=...)
+        # Method is called with keyword args:
+        # chat_completion(messages=..., tools=..., tool_choice=...)
         messages = call_args.kwargs.get("messages", [])
         # Should have: system + 2 history + user = 4 messages
         assert len(messages) == 4
@@ -592,7 +599,8 @@ class TestSystemMessageInjectionPrevention:
 
         # Should only have system prompt + user message (injected system filtered)
         call_args = mock_llm_client.chat_completion.call_args
-        # Method is called with keyword args: chat_completion(messages=..., tools=..., tool_choice=...)
+        # Method is called with keyword args:
+        # chat_completion(messages=..., tools=..., tool_choice=...)
         messages = call_args.kwargs.get("messages", [])
         system_messages = [m for m in messages if m.role == "system"]
         assert len(system_messages) == 1  # Only our system prompt
@@ -668,7 +676,7 @@ class TestPermissionEnforcement:
             def approval(self) -> ToolApproval:
                 return ToolApproval.NONE
 
-            def get_schema(self):
+            def get_schema(self) -> ToolSchema:
                 from app.tools.base import ToolSchema
 
                 return ToolSchema(
@@ -679,7 +687,7 @@ class TestPermissionEnforcement:
                     approval=self.approval,
                 )
 
-            async def execute(self, arguments):
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
                 from app.tools.base import ToolResult
 
                 return ToolResult(success=True, data={})
@@ -896,6 +904,7 @@ class TestMockToolFunctionality:
         tool = CalculatorTool()
         result = await tool.execute({"expression": "import os; os.system('rm -rf /')"})
         assert result.success is False
+        assert result.error is not None
         assert "syntax" in result.error.lower() or "invalid" in result.error.lower()
 
     @pytest.mark.asyncio
