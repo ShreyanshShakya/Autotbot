@@ -504,39 +504,101 @@ class TestInvalidToolCallStructure:
     """Tests for invalid tool call structure handling."""
 
     @pytest.mark.asyncio
-    async def test_missing_tool_call_id(
+    async def test_missing_tool_call_id_is_rejected_without_orphaned_history(
         self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
     ) -> None:
-        """Test handling of tool call missing ID."""
-        mock_llm_client.chat_completion.side_effect = [
-            LLMResponse(
-                content=None,
-                tool_calls=[
-                    {
-                        "type": "function",
-                        "function": {
-                            "name": "calculate",
-                            "arguments": '{"expression": "1 + 1"}',
-                        },
-                    }
-                ],
-                finish_reason="tool_calls",
-            ),
-            LLMResponse(
-                content="The tool call was malformed.",
-                tool_calls=None,
-                finish_reason="stop",
-            ),
-        ]
+        """A missing ID must not be replaced with a synthetic ID."""
+        mock_llm_client.chat_completion.return_value = LLMResponse(
+            content=None,
+            tool_calls=[
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "calculate",
+                        "arguments": '{"expression": "1 + 1"}',
+                    },
+                }
+            ],
+            finish_reason="tool_calls",
+        )
 
         result = await orchestrator.execute("Test")
 
-        assert result.status == ExecutionStatus.COMPLETED
-        assert result.iterations == 2
+        assert result.status == ExecutionStatus.ERROR
+        assert result.iterations == 1
         assert len(result.tool_executions) == 1
         assert result.tool_executions[0].success is False
-        assert result.tool_executions[0].error is not None
-        assert "missing required 'id' field" in result.tool_executions[0].error
+        assert "missing or invalid 'id' field" in result.tool_executions[0].error
+        assert len(mock_llm_client.chat_completion.call_args_list) == 1
+        assert all(
+            message.get("tool_calls") is None
+            for message in result.conversation_history
+        )
+        assert all(message["role"] != "tool" for message in result.conversation_history)
+
+    @pytest.mark.asyncio
+    async def test_non_string_tool_call_id_is_rejected(
+        self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
+    ) -> None:
+        mock_llm_client.chat_completion.return_value = LLMResponse(
+            content=None,
+            tool_calls=[
+                {
+                    "id": 123,
+                    "type": "function",
+                    "function": {"name": "calculate", "arguments": "{}"},
+                }
+            ],
+            finish_reason="tool_calls",
+        )
+
+        result = await orchestrator.execute("Test")
+
+        assert result.status == ExecutionStatus.ERROR
+        assert "missing or invalid 'id' field" in result.error
+        assert len(mock_llm_client.chat_completion.call_args_list) == 1
+        assert all(message["role"] != "assistant" for message in result.conversation_history)
+
+    @pytest.mark.asyncio
+    async def test_malformed_batch_rejects_valid_sibling_before_execution(
+        self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
+    ) -> None:
+        """No tool in a batch executes unless every call is structurally valid."""
+        mock_llm_client.chat_completion.return_value = LLMResponse(
+            content=None,
+            tool_calls=[
+                {
+                    "id": "valid_call",
+                    "type": "function",
+                    "function": {
+                        "name": "calculate",
+                        "arguments": '{"expression": "1 + 1"}',
+                    },
+                },
+                {
+                    "id": "invalid_call",
+                    "type": "function",
+                    "function": "not-an-object",
+                },
+            ],
+            finish_reason="tool_calls",
+        )
+
+        result = await orchestrator.execute("Test")
+
+        assert result.status == ExecutionStatus.ERROR
+        assert "invalid 'function' field" in result.error
+        assert len(result.tool_executions) == 1
+        assert result.tool_executions[0].success is False
+        assert all(message["role"] != "assistant" for message in result.conversation_history)
+        assert all(message["role"] != "tool" for message in result.conversation_history)
+        assert len(mock_llm_client.chat_completion.call_args_list) == 1
+
+    def test_non_dictionary_tool_call_is_rejected(self, orchestrator: AgentOrchestrator) -> None:
+        error = orchestrator._validate_tool_call(["not", "a", "dictionary"])
+
+        assert error is not None
+        assert "must be a dictionary" in error
 
 
 class TestConversationHistoryHandling:
