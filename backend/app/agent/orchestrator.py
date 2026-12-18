@@ -564,7 +564,7 @@ class AgentOrchestrator:
         # JSON decoding and object-shape validation remain in
         # _process_tool_call so malformed JSON can be returned as a normal
         # tool error without corrupting the assistant/tool message protocol.
-        if not isinstance(args, (str, dict)):
+        if not isinstance(args, str | dict):
             return f"Tool call '{tool_call_id}' arguments must be a JSON string or object"
 
         return None
