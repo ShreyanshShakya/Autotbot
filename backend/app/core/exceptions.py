@@ -80,3 +80,76 @@ class ApprovalRequiredError(AutobotError):
     ) -> None:
         super().__init__(message, details)
         self.action = action
+
+
+class ApprovalError(AutobotError):
+    """Base exception for approval-related errors."""
+
+    pass
+
+
+class ConflictError(ApprovalError):
+    """Raised when an operation conflicts with the current state."""
+
+    def __init__(
+        self,
+        message: str,
+        approval_id: str,
+        current_status: str,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, details)
+        self.approval_id = approval_id
+        self.current_status = current_status
+
+
+class InvalidStateTransitionError(ApprovalError):
+    """Raised when an invalid state transition is attempted."""
+
+    def __init__(
+        self,
+        message: str,
+        from_status: str,
+        to_status: str,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, details)
+        self.from_status = from_status
+        self.to_status = to_status
+
+
+class ApprovalNotFoundError(ApprovalError):
+    """Raised when an approval request is not found."""
+
+    def __init__(self, approval_id: str) -> None:
+        super().__init__(
+            f"Approval request '{approval_id}' not found",
+            {"approval_id": approval_id},
+        )
+        self.approval_id = approval_id
+
+
+class ExecutionError(ApprovalError):
+    """Raised when tool execution fails after approval."""
+
+    def __init__(
+        self,
+        message: str,
+        approval_id: str,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, details)
+        self.approval_id = approval_id
+
+
+class ReconciliationRequiredError(ApprovalError):
+    """Raised when an approval request requires manual reconciliation."""
+
+    def __init__(
+        self,
+        message: str,
+        approval_id: str,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, details)
+        self.approval_id = approval_id
