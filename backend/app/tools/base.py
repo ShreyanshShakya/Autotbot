@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ToolPermission(StrEnum):
@@ -54,11 +54,33 @@ class ToolSchema(BaseModel):
 
 
 class ToolResult(BaseModel):
-    """Result of tool execution."""
+    """Result of tool execution.
+
+    ``success=True`` reports a completed execution. ``success=False`` reports a
+    failure, but by default that failure is ambiguous: callers must assume an
+    external side effect may have occurred. A tool that can guarantee no side
+    effect occurred must explicitly opt in with
+    ``confirmed_no_side_effect=True``; only then may coordination persist
+    terminal ``FAILED`` instead of requiring reconciliation.
+    """
 
     success: bool = Field(description="Whether execution succeeded")
     data: Any = Field(default=None, description="Result data")
     error: str | None = Field(default=None, description="Error message if failed")
+    confirmed_no_side_effect: bool = Field(
+        default=False,
+        description=(
+            "Only valid when success is false. Set to true only when the tool "
+            "guarantees that no external side effect occurred."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _validate_side_effect_confirmation(self) -> ToolResult:
+        """Keep the no-side-effect confirmation scoped to failed results."""
+        if self.confirmed_no_side_effect and self.success:
+            raise ValueError("confirmed_no_side_effect is only valid when success is false")
+        return self
 
 
 class BaseTool(ABC):
@@ -99,11 +121,28 @@ class BaseTool(ABC):
     async def execute(self, arguments: dict[str, Any]) -> ToolResult:
         """Execute the tool with validated arguments.
 
+        Error reporting contract:
+
+        - Return ``ToolResult(success=True, data=...)`` only after the action
+          completed.
+        - Return ``ToolResult(success=False, ...)`` when execution failed. This
+          is ambiguous by default because external side effects may have
+          occurred. Set ``confirmed_no_side_effect=True`` only when the tool can
+          guarantee that no side effect happened or is in flight.
+        - Raise :class:`app.core.exceptions.ConfirmedNoSideEffectError` only when
+          the tool can guarantee a failure occurred before any side effect.
+          Coordination persists that explicit outcome as terminal ``FAILED``.
+        - Any generic :class:`app.core.exceptions.ToolError`, unexpected
+          exception, timeout, connection/parsing error, unknown return value, or
+          cancellation is treated as ambiguous and requires manual
+          reconciliation with no automatic retry.
+
         Args:
-            arguments: Validated tool arguments.
+            arguments: Validated, independent tool arguments.
 
         Returns:
-            ToolResult with success status, data, or error.
+            ToolResult with success status, data, error, and explicit
+            no-side-effect confirmation when applicable.
         """
         ...
 
