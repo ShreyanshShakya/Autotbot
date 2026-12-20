@@ -215,7 +215,14 @@ def revalidate_persisted_arguments(
 
 
 class ApprovalService:
-    """Coordinate approval creation, retrieval, decisions, and expiry."""
+    """Coordinate approval creation, retrieval, decisions, and expiry.
+
+    Read-only ``get_by_id`` is an optional lookup that returns ``None`` when
+    the request does not exist. Operations that require an existing request
+    (``approve``, ``reject``, and ``expire``) raise ``ApprovalNotFoundError``.
+    Future M1.2D HTTP adapters should map that exception to HTTP 404 without
+    changing this service contract.
+    """
 
     def __init__(
         self,
@@ -309,7 +316,12 @@ class ApprovalService:
         )
 
     async def get_by_id(self, approval_id: str) -> ApprovalRequest | None:
-        """Retrieve an approval request, returning None when absent."""
+        """Retrieve an approval request, returning None when absent.
+
+        This is intentionally an optional lookup and never raises
+        ``ApprovalNotFoundError`` for a missing record. Callers that must act on
+        an existing request use the mutation operations, which do raise it.
+        """
         return await self._approvals.get_by_id(approval_id)
 
     async def list_pending(
@@ -342,7 +354,13 @@ class ApprovalService:
         now: datetime | None = None,
         details: Mapping[str, Any] | None = None,
     ) -> ApprovalRequest:
-        """Approve a pending, unexpired request; expire it if already due."""
+        """Approve a pending, unexpired request; expire it if already due.
+
+        Raises:
+            ApprovalNotFoundError: If no request exists for ``approval_id``.
+            ApprovalExpiredError: If the request is already or becomes due.
+            InvalidStateTransitionError: If the request is not ``PENDING``.
+        """
         timestamp = normalize_now(now)
         current = await self._approvals.get_by_id(approval_id)
         if current is None:
@@ -369,7 +387,13 @@ class ApprovalService:
         now: datetime | None = None,
         details: Mapping[str, Any] | None = None,
     ) -> ApprovalRequest:
-        """Reject a pending, unexpired request; expire it if already due."""
+        """Reject a pending, unexpired request; expire it if already due.
+
+        Raises:
+            ApprovalNotFoundError: If no request exists for ``approval_id``.
+            ApprovalExpiredError: If the request is already or becomes due.
+            InvalidStateTransitionError: If the request is not ``PENDING``.
+        """
         timestamp = normalize_now(now)
         current = await self._approvals.get_by_id(approval_id)
         if current is None:
@@ -396,7 +420,15 @@ class ApprovalService:
         now: datetime | None = None,
         details: Mapping[str, Any] | None = None,
     ) -> ApprovalRequest:
-        """Transition a due PENDING or APPROVED request to EXPIRED."""
+        """Transition a due PENDING or APPROVED request to EXPIRED.
+
+        Raises:
+            ApprovalNotFoundError: If no request exists for ``approval_id``.
+            ApprovalExpiredError: If the request is already expired.
+            ConflictError: If the request has no expiry or is not yet due.
+            InvalidStateTransitionError: If the state cannot transition to
+                ``EXPIRED``.
+        """
         return await self._approvals.expire(
             approval_id,
             actor=actor,

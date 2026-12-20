@@ -820,9 +820,19 @@ class TestPendingListing:
         with pytest.raises(ValidationError, match="Timestamp"):
             await service.list_pending(now=cast(Any, "bad"))
 
-    async def test_get_by_id_returns_request_or_none(self, database: Database) -> None:
-        service, _, _, _ = _service(database)
-        assert await service.get_by_id("ffffffffffffffff") is None
+    async def test_get_by_id_is_optional_while_operations_require_existing(
+        self,
+        database: Database,
+    ) -> None:
+        service, _, _, audits = _service(database)
+        missing_id = "ffffffffffffffff"
+
+        assert await service.get_by_id(missing_id) is None
+        for operation in (service.approve, service.reject, service.expire):
+            with pytest.raises(ApprovalNotFoundError):
+                await operation(missing_id, now=BASE_TIME)
+        assert await audits.get_events_by_approval_id(missing_id) == []
+
         created = await _pending(service)
         loaded = await service.get_by_id(created.id)
         assert loaded is not None and loaded.id == created.id

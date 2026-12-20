@@ -1078,9 +1078,13 @@ class TestStatusAndExpiryGuards:
 
     async def test_missing_request_raises_not_found(self, database: Database) -> None:
         harness = _harness(database)
+        missing_id = "ffffffffffffffff"
+        assert await harness.service.get_by_id(missing_id) is None
         with pytest.raises(ApprovalNotFoundError):
-            await harness.coordinator.execute("ffffffffffffffff")
+            await harness.coordinator.execute(missing_id)
         assert harness.tool.invocations == 0
+        assert await harness.executions.get_execution(missing_id) is None
+        assert await harness.audits.get_events_by_approval_id(missing_id) == []
 
     async def test_pending_request_cannot_execute(self, database: Database) -> None:
         harness = _harness(database)

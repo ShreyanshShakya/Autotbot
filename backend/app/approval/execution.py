@@ -142,6 +142,9 @@ class ExecutionCoordinator:
     ) -> ApprovalRequest:
         """Execute an approved request once and persist its confirmed outcome.
 
+        Raises:
+            ApprovalNotFoundError: If no approval request exists for the ID.
+
         Tool execution happens strictly after the atomic claim transaction has
         committed. Only an explicit confirmed no-side-effect failure is
         persisted as ``FAILED`` and raised as ``ExecutionError``. Generic
