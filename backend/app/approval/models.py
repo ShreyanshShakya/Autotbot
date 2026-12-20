@@ -271,6 +271,10 @@ class ApprovalRequest(BaseModel):
         min_length=1,
         description="Authenticated owner identifier for this approval request",
     )
+    conversation_id: str | None = Field(
+        default=None,
+        description="Optional conversation identifier this approval is associated with",
+    )
     arguments: Mapping[str, Any] = Field(
         description="Tool arguments captured at creation; deep-immutable"
     )

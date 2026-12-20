@@ -51,9 +51,10 @@ _APPROVAL_TO_EXECUTION_STATUS: dict[ApprovalStatus, ExecutionStatus] = {
 }
 
 _SELECT_APPROVAL_COLUMNS = """
-    approval_id, tool_name, owner_id, arguments_json, approval_status, execution_status,
-    created_at, updated_at, expires_at, executed_at, execution_result_json,
-    execution_error, reconciliation_notes
+    approval_id, tool_name, owner_id, conversation_id,
+    arguments_json, approval_status, execution_status,
+    created_at, updated_at, expires_at, executed_at,
+    execution_result_json, execution_error, reconciliation_notes
 """
 
 
@@ -93,6 +94,7 @@ def row_to_approval_request(row: sqlite3.Row) -> ApprovalRequest:
                 "id": row["approval_id"],
                 "tool_name": row["tool_name"],
                 "owner_id": row["owner_id"],
+                "conversation_id": row["conversation_id"],
                 "arguments": arguments,
                 "status": status,
                 "created_at": created_at,
@@ -162,16 +164,18 @@ class ApprovalRepository(BaseRepository):
                 await connection.execute(
                     """
                     INSERT INTO approval_requests (
-                        approval_id, tool_name, owner_id, arguments_json, approval_status,
-                        execution_status, created_at, updated_at, expires_at,
-                        executed_at, execution_result_json, execution_error,
+                        approval_id, tool_name, owner_id, conversation_id,
+                        arguments_json, approval_status, execution_status,
+                        created_at, updated_at, expires_at, executed_at,
+                        execution_result_json, execution_error,
                         reconciliation_notes
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         canonical.id,
                         canonical.tool_name,
                         canonical.owner_id,
+                        canonical.conversation_id,
                         arguments_json,
                         canonical.status.value,
                         execution_status.value,

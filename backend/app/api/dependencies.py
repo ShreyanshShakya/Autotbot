@@ -1,9 +1,12 @@
 """FastAPI dependencies for shared approval engine application services."""
 
-from fastapi import Request
+from fastapi import Depends, Request
 
+from app.agent.orchestrator import AgentOrchestrator
 from app.approval.execution import ExecutionCoordinator
 from app.approval.service import ApprovalService
+from app.repositories.conversation_repository import ConversationRepository
+from app.repositories.idempotency_repository import IdempotencyRepository
 
 
 def get_approval_service(request: Request) -> ApprovalService:
@@ -30,4 +33,52 @@ def get_execution_coordinator(request: Request) -> ExecutionCoordinator:
     return coordinator
 
 
-__all__ = ["get_approval_service", "get_execution_coordinator"]
+def get_conversation_repository(request: Request) -> ConversationRepository:
+    """Return the application-scoped conversation repository.
+
+    Raises:
+        RuntimeError: If the application lifespan has not initialized services.
+    """
+    repo = getattr(request.app.state, "conversation_repository", None)
+    if not isinstance(repo, ConversationRepository):
+        raise RuntimeError("Conversation repository is not initialized")
+    return repo
+
+
+def get_idempotency_repository(request: Request) -> IdempotencyRepository:
+    """Return the application-scoped idempotency repository.
+
+    Raises:
+        RuntimeError: If the application lifespan has not initialized services.
+    """
+    repo = getattr(request.app.state, "idempotency_repository", None)
+    if not isinstance(repo, IdempotencyRepository):
+        raise RuntimeError("Idempotency repository is not initialized")
+    return repo
+
+
+def get_agent_orchestrator(
+    request: Request,
+    approval_service: ApprovalService = Depends(get_approval_service),  # noqa: B008
+) -> AgentOrchestrator:
+    """Return an agent orchestrator wired to the shared approval service.
+
+    Creates a per-request orchestrator instance. The orchestrator is stateless
+    except for its injected dependencies, so per-request instances are safe.
+    """
+    registry = getattr(request.app.state, "tool_registry", None)
+    settings = getattr(request.app.state, "settings", None)
+    return AgentOrchestrator(
+        registry=registry,
+        settings=settings,
+        approval_service=approval_service,
+    )
+
+
+__all__ = [
+    "get_approval_service",
+    "get_execution_coordinator",
+    "get_conversation_repository",
+    "get_idempotency_repository",
+    "get_agent_orchestrator",
+]

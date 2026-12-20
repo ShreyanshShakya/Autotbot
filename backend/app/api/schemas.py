@@ -239,7 +239,9 @@ class ApprovalResponse(BaseModel):
     @classmethod
     def from_domain(cls, approval: ApprovalRequest) -> ApprovalResponse:
         """Build an independent transport copy from a domain approval request."""
-        payload = approval.model_dump(mode="python", exclude={"owner_id"})
+        payload = approval.model_dump(
+            mode="python", exclude={"owner_id", "conversation_id"}
+        )
         return cls.model_validate(payload)
 
 
