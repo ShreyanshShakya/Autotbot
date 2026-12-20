@@ -137,11 +137,6 @@ class ExecutionRepository(BaseRepository):
                 )
             if current.status != ApprovalStatus.APPROVED:
                 ensure_valid_transition(current.status, ApprovalStatus.EXECUTING)
-                raise ConflictError(
-                    "Approval request is not approved for execution",
-                    approval_id,
-                    current.status.value,
-                )
             ensure_valid_transition(current.status, ApprovalStatus.EXECUTING)
             cursor = await connection.execute(
                 """
@@ -319,11 +314,6 @@ class ExecutionRepository(BaseRepository):
                         current.status.value,
                     )
                 ensure_valid_transition(current.status, target)
-                raise ConflictError(
-                    "Approval request is not executing",
-                    approval_id,
-                    current.status.value,
-                )
             ensure_valid_transition(source, target)
             updated_at = serialize_timestamp(max(timestamp, current.updated_at))
             cursor = await connection.execute(

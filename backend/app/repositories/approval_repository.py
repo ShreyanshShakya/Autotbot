@@ -308,11 +308,6 @@ class ApprovalRepository(BaseRepository):
                         current.status.value,
                     )
                 ensure_valid_transition(current.status, ApprovalStatus.EXPIRED)
-                raise ConflictError(
-                    "Approval request cannot be expired from its current status",
-                    approval_id,
-                    current.status.value,
-                )
             ensure_valid_transition(current.status, ApprovalStatus.EXPIRED)
             if current.expires_at is None or current.expires_at > timestamp:
                 raise ConflictError(
@@ -447,11 +442,6 @@ class ApprovalRepository(BaseRepository):
                 )
             if current.status != source:
                 ensure_valid_transition(current.status, target)
-                raise ConflictError(
-                    "Approval request cannot transition from its current status",
-                    approval_id,
-                    current.status.value,
-                )
             if current.expires_at is not None and current.expires_at <= timestamp:
                 raise ConflictError(
                     "Approval request has expired",
