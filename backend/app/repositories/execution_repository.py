@@ -16,7 +16,7 @@ from app.approval.models import (
     ExecutionStatus,
     ensure_valid_transition,
 )
-from app.core.exceptions import ApprovalNotFoundError, ConflictError
+from app.core.exceptions import ApprovalExpiredError, ApprovalNotFoundError, ConflictError
 from app.database.connection import Database
 from app.database.exceptions import PersistenceError, SerializationError
 from app.database.serialization import (
@@ -135,6 +135,12 @@ class ExecutionRepository(BaseRepository):
                     approval_id,
                     current.status.value,
                 )
+            if current.expires_at is not None and current.expires_at <= timestamp:
+                raise ApprovalExpiredError(
+                    "Approval request has expired",
+                    approval_id,
+                    current.status.value,
+                )
             if current.status != ApprovalStatus.APPROVED:
                 ensure_valid_transition(current.status, ApprovalStatus.EXECUTING)
             ensure_valid_transition(current.status, ApprovalStatus.EXECUTING)
@@ -144,6 +150,7 @@ class ExecutionRepository(BaseRepository):
                 SET approval_status = ?, execution_status = ?, updated_at = ?,
                     executed_at = COALESCE(executed_at, ?)
                 WHERE approval_id = ? AND approval_status = ?
+                  AND (expires_at IS NULL OR expires_at > ?)
                 """,
                 (
                     ApprovalStatus.EXECUTING.value,
@@ -152,6 +159,7 @@ class ExecutionRepository(BaseRepository):
                     timestamp_text,
                     approval_id,
                     ApprovalStatus.APPROVED.value,
+                    timestamp_text,
                 ),
             )
             if cursor.rowcount != 1:
