@@ -24,8 +24,8 @@ These tasks require context switching between applications and manual data manip
 | **Tool-Calling Architecture** | Extensible tool system with permissions | ✅ Implemented |
 | **Agent Orchestration Loop** | Multi-step tool calling with iteration limits | ✅ M1.1 Implemented |
 | **Permission Enforcement** | READ/WRITE/ADMIN classification with approval gates | ✅ M1.1 Implemented |
-| **Human Approval Gates** | Explicit authorization for write operations | 🔄 Planned (M1.2) |
-| **Audit Logging** | Track all agent actions for compliance | 🔄 Planned |
+| **Human Approval Gates** | Explicit authorization for write operations | ✅ M1.2A–C Implemented (service/coordinator; API/orchestrator wiring M1.2D) |
+| **Audit Logging** | Track all agent actions for compliance | ✅ M1.2B–C Implemented |
 | **Secure Credential Management** | Environment-based secrets, no hardcoding | ✅ Implemented |
 
 ## Technology Stack
@@ -273,22 +273,25 @@ mypy backend/app
 | System Prompt | ✅ M1.1 Complete | Security-focused prompt with tool calling protocol |
 | Permission Enforcement | ✅ M1.1 Complete | READ/WRITE/ADMIN + NONE/HUMAN/AUTO with conservative policy |
 | Mock Tools | ✅ M1.1 Complete | Calculator, System Info, Create Note (simulated) |
+| Approval Engine | ✅ M1.2A–C Complete | Domain models, SQLite persistence, `ApprovalService`, `ExecutionCoordinator`; API/orchestrator wiring in M1.2D |
+| Audit Logging | ✅ M1.2B–C Complete | Append-only audit events with redaction and actor propagation |
 | Google Sheets Integration | 🔄 Planned | M2 |
 | Gmail Integration | 🔄 Planned | M2 |
 | Google Calendar Integration | 🔄 Planned | M2 |
-| Approval Engine | 🔄 Planned | M1.2 |
 | Unit Tests | ✅ Complete | 70 tests passing (config, health, tools, orchestrator) |
 | Linting (Ruff) | ✅ Passing | Zero errors |
 | Type Checking (Mypy) | ✅ Passing | Strict mode |
 | Docker Build | ✅ Complete | Multi-stage, non-root user |
 | Documentation | ✅ Complete | README + architecture.md |
 
-## Next Steps (Milestone 1.2)
+## Next Steps (Milestone 1.2D)
 
-1. Implement human approval workflow for pending actions
-2. Add audit logging for all agent actions
-3. Add persistent conversation storage
+1. Expose approval lifecycle operations through API routes
+2. Wire the agent orchestrator to `ApprovalService` and `ExecutionCoordinator`
+3. Add persistent conversation storage and operator-facing reconciliation flows
 4. Implement rate limiting and cost tracking
+
+Approval engine design details are in [`docs/approval-engine.md`](docs/approval-engine.md).
 
 ## Future Milestones
 

@@ -135,6 +135,14 @@ Autobot follows a modular, layered architecture that separates concerns between 
 - `CreateNoteTool` — Note creation simulation (WRITE, HUMAN approval)
 - Used for testing and demonstration of agent orchestration
 
+### `app/approval/` — Approval Engine (M1.2A–M1.2C)
+- `models.py` — Approval request/status models, state machine, audit event model (M1.2A)
+- `repositories/` — SQLite approval, audit, and execution persistence (M1.2B)
+- `service.py` — `ApprovalService` validation, lifecycle, listing, and expiry (M1.2C)
+- `execution.py` — `ExecutionCoordinator` revalidation, atomic claim, execution, outcomes (M1.2C)
+- **Status: ✅ Application service and execution coordination implemented (M1.2C); HTTP/orchestrator integration planned (M1.2D)**
+- See [`docs/approval-engine.md`](approval-engine.md) for lifecycle, transaction boundaries, failure/reconciliation semantics, and limitations.
+
 ## Agent Execution Flow (M1.1 Implemented)
 
 ```
@@ -330,16 +338,19 @@ The `ToolRegistry` is the central authority for tool management:
 | Gmail Tool | - | 🔄 Planned (M2) |
 | Calendar Tool | - | 🔄 Planned (M2) |
 | Auth Manager | - | 🔄 Planned (M2) |
-| Approval Engine | - | 🔄 Planned (M1.2) |
-| Audit Logging | - | 🔄 Planned (M1.2) |
+| Approval Engine | `approval/models.py`, `approval/service.py`, `approval/execution.py` | ✅ M1.2A–C Implemented |
+| Audit Logging | `repositories/audit_repository.py`, `approval/execution.py` | ✅ M1.2B–C Implemented |
 
 ---
 
-**Note:** This document describes the architecture as of M1.1. The following components are implemented:
+**Note:** This document describes the architecture as of M1.2C. The following components are implemented:
 
 - ✅ Foundation: Configuration, API, tool infrastructure, LLM client
 - ✅ M1.1: Agent orchestration loop, conversation management, permission enforcement, mock tools
-- 🔄 M1.2 (Planned): Human approval workflow, audit logging, persistent conversations
+- ✅ M1.2A: Approval domain models and state machine
+- ✅ M1.2B: SQLite persistence, approval/audit/execution repositories
+- ✅ M1.2C: Approval application service and safe execution coordination (see `docs/approval-engine.md`)
+- 🔄 M1.2D (Planned): Approval API/routes and orchestrator integration
 - 🔄 M2 (Planned): Google Workspace integrations (Sheets, Gmail, Calendar)
 - 🔄 M3+ (Future): Frontend, production hardening, multi-tenancy
 
