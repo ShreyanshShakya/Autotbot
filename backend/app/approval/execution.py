@@ -6,6 +6,7 @@ import asyncio
 import re
 from collections.abc import Mapping
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NoReturn
 
@@ -27,6 +28,7 @@ from app.core.exceptions import (
     ReconciliationRequiredError,
     ToolError,
     ToolPolicyError,
+    ValidationError,
 )
 from app.database.exceptions import SerializationError
 from app.database.serialization import serialize_json
@@ -44,6 +46,16 @@ _SECRET_ASSIGNMENT = re.compile(
     r"private[_-]?key|cookie)\b(\s*[:=]\s*)([^\s,;]+)"
 )
 _MAX_DIAGNOSTIC_LENGTH = 500
+
+
+@dataclass(frozen=True)
+class _ResolvedExecutionTool:
+    """Validated registry snapshot captured before claiming a request."""
+
+    tool: BaseTool
+    registry_generation: int
+    permission: ToolPermission
+    approval_requirement: ToolApproval
 
 
 def _sanitize_diagnostic(value: str) -> str:
@@ -149,8 +161,13 @@ class ExecutionCoordinator:
             details=details,
         )
 
-        tool = await self._resolve_tool_for_execution(approval)
-        validated_arguments = revalidate_persisted_arguments(tool, approval)
+        resolved = await self._resolve_tool_for_execution(approval)
+        validated_arguments = revalidate_persisted_arguments(resolved.tool, approval)
+        self._ensure_validated_definition_unchanged(
+            approval,
+            resolved,
+            validated_arguments,
+        )
 
         await self._executions.claim(
             approval_id,
@@ -159,6 +176,33 @@ class ExecutionCoordinator:
             details=details,
         )
 
+        # The claim transaction has committed. Recheck the validation snapshot
+        # without holding a database transaction; a registry or tool change
+        # during the claim await must never reach invocation.
+        try:
+            self._ensure_validated_definition_unchanged(
+                approval,
+                resolved,
+                validated_arguments,
+            )
+        except Exception as exc:
+            await self._raise_reconciliation(
+                approval,
+                error=(
+                    "Tool registry or definition changed after validation; "
+                    "the tool was not invoked"
+                ),
+                notes=(
+                    "Revalidate the registered tool definition and create a new "
+                    "approval request before retrying."
+                ),
+                actor=actor,
+                now=normalize_now(now),
+                details=details,
+                cause=exc,
+            )
+
+        tool = resolved.tool
         try:
             tool_result = await tool.execute(validated_arguments)
         except ConfirmedNoSideEffectError as exc:
@@ -356,7 +400,11 @@ class ExecutionCoordinator:
             # Another caller already persisted the terminal EXPIRED state.
             return
 
-    async def _resolve_tool_for_execution(self, approval: ApprovalRequest) -> BaseTool:
+    async def _resolve_tool_for_execution(
+        self,
+        approval: ApprovalRequest,
+    ) -> _ResolvedExecutionTool:
+        registry_generation = self._registry.generation
         tool, permission, approval_requirement = resolve_tool_definition(
             self._registry,
             approval.tool_name,
@@ -369,6 +417,16 @@ class ExecutionCoordinator:
             )
 
         events = await self._audits.get_events_by_approval_id(approval.id)
+        if not self._registry.is_unchanged(
+            approval.tool_name,
+            tool,
+            registry_generation,
+        ):
+            raise ToolPolicyError(
+                f"Tool '{approval.tool_name}' changed in the registry during validation",
+                approval.tool_name,
+                {"reason": "registry_changed", "approval_id": approval.id},
+            )
         stored_permission, stored_approval = _permission_snapshot(
             events,
             approval.tool_name,
@@ -379,7 +437,61 @@ class ExecutionCoordinator:
                 approval.tool_name,
                 {"reason": "metadata_changed", "approval_id": approval.id},
             )
-        return tool
+        return _ResolvedExecutionTool(
+            tool=tool,
+            registry_generation=registry_generation,
+            permission=permission,
+            approval_requirement=approval_requirement,
+        )
+
+    def _ensure_validated_definition_unchanged(
+        self,
+        approval: ApprovalRequest,
+        resolved: _ResolvedExecutionTool,
+        validated_arguments: dict[str, Any],
+    ) -> None:
+        """Verify the registry and tool still match the validated snapshot."""
+        if not self._registry.is_unchanged(
+            approval.tool_name,
+            resolved.tool,
+            resolved.registry_generation,
+        ):
+            raise ToolPolicyError(
+                f"Tool '{approval.tool_name}' changed in the registry after validation",
+                approval.tool_name,
+                {"reason": "registry_changed", "approval_id": approval.id},
+            )
+        current_tool, permission, approval_requirement = resolve_tool_definition(
+            self._registry,
+            approval.tool_name,
+        )
+        if current_tool is not resolved.tool:
+            raise ToolPolicyError(
+                f"Tool '{approval.tool_name}' was replaced after validation",
+                approval.tool_name,
+                {"reason": "registry_changed", "approval_id": approval.id},
+            )
+        if not requires_human_approval(permission, approval_requirement):
+            raise ToolPolicyError(
+                f"Tool '{approval.tool_name}' no longer requires human approval",
+                approval.tool_name,
+                {"reason": "policy_changed", "approval_id": approval.id},
+            )
+        if (
+            permission != resolved.permission
+            or approval_requirement != resolved.approval_requirement
+        ):
+            raise ToolPolicyError(
+                "Tool permission metadata changed after validation",
+                approval.tool_name,
+                {"reason": "metadata_changed", "approval_id": approval.id},
+            )
+        current_arguments = revalidate_persisted_arguments(current_tool, approval)
+        if serialize_json(current_arguments) != serialize_json(validated_arguments):
+            raise ValidationError(
+                "Validated arguments changed before tool invocation",
+                {"tool_name": approval.tool_name, "approval_id": approval.id},
+            )
 
     async def _raise_confirmed_failure(
         self,

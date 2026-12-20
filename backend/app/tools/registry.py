@@ -10,12 +10,26 @@ from app.tools.base import BaseTool, ToolSchema
 class ToolRegistry:
     """Registry for managing tool registration and lookup.
 
-    Provides centralized tool management with validation,
-    duplicate prevention, and LLM schema generation.
+    Provides centralized tool management with validation, duplicate
+    prevention, and LLM schema generation. Every successful mutation increments
+    a monotonic :attr:`generation` counter so callers can detect that the
+    registry changed between validation and use. Registry methods are
+    synchronous and never perform I/O, leaving coordination free to call them
+    without holding a database transaction.
     """
 
     def __init__(self) -> None:
         self._tools: dict[str, BaseTool] = {}
+        self._generation = 0
+
+    @property
+    def generation(self) -> int:
+        """Monotonic version incremented on every successful registry mutation."""
+        return self._generation
+
+    def is_unchanged(self, name: str, tool: BaseTool, generation: int) -> bool:
+        """Return whether ``name`` still maps to ``tool`` at ``generation``."""
+        return self._generation == generation and self._tools.get(name) is tool
 
     def register(self, tool: BaseTool) -> None:
         """Register a tool in the registry.
@@ -32,6 +46,7 @@ class ToolRegistry:
                 reason=f"Tool '{tool.name}' is already registered",
             )
         self._tools[tool.name] = tool
+        self._generation += 1
 
     def register_factory(self, factory: Callable[[], BaseTool]) -> None:
         """Register a tool using a factory function.
@@ -122,10 +137,12 @@ class ToolRegistry:
         if name not in self._tools:
             raise ToolNotFoundError(name)
         del self._tools[name]
+        self._generation += 1
 
     def clear(self) -> None:
-        """Remove all registered tools."""
+        """Remove all registered tools and invalidate prior snapshots."""
         self._tools.clear()
+        self._generation += 1
 
 
 # Global registry instance

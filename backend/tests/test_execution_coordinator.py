@@ -1402,6 +1402,142 @@ class TestRevalidation:
         events = await harness.audits.get_events_by_approval_id(approved.id)
         assert [event.event_type for event in events] == ["created", "approved"]
 
+    async def test_registry_mutation_during_validation_lookup_blocks_execution(
+        self,
+        database: Database,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        harness = _harness(database)
+        approved = await _approved(harness)
+        replacement = FakeApprovalTool()
+        original = harness.audits.get_events_by_approval_id
+
+        async def mutate_then_read(*args: Any, **kwargs: Any) -> list[AuditEventRecord]:
+            harness.registry.unregister("write_note")
+            harness.registry.register(replacement)
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(harness.audits, "get_events_by_approval_id", mutate_then_read)
+
+        with pytest.raises(
+            ToolPolicyError, match="changed in the registry during validation"
+        ) as exc:
+            await harness.coordinator.execute(approved.id, now=BASE_TIME + timedelta(minutes=1))
+
+        assert exc.value.details["reason"] == "registry_changed"
+        assert harness.tool.invocations == 0
+        assert replacement.invocations == 0
+        loaded = await harness.approvals.get_by_id(approved.id)
+        assert loaded is not None and loaded.status == ApprovalStatus.APPROVED
+        assert await harness.executions.get_execution(approved.id) is None
+
+    @pytest.mark.parametrize("replacement_tool", [None, FakeApprovalTool()])
+    async def test_registry_removal_or_replacement_during_claim_never_invokes_tool(
+        self,
+        database: Database,
+        monkeypatch: pytest.MonkeyPatch,
+        replacement_tool: FakeApprovalTool | None,
+    ) -> None:
+        harness = _harness(database)
+        approved = await _approved(harness)
+        original_claim = harness.executions.claim
+
+        async def mutate_after_claim(*args: Any, **kwargs: Any) -> ApprovalRequest:
+            claimed = await original_claim(*args, **kwargs)
+            harness.registry.unregister("write_note")
+            if replacement_tool is not None:
+                harness.registry.register(replacement_tool)
+            return claimed
+
+        monkeypatch.setattr(harness.executions, "claim", mutate_after_claim)
+        execution_time = BASE_TIME + timedelta(minutes=1)
+
+        with pytest.raises(ReconciliationRequiredError) as exc:
+            await harness.coordinator.execute(
+                approved.id,
+                actor="worker-1",
+                now=execution_time,
+                details={"api_key": "registry-secret"},
+            )
+
+        assert exc.value.details == {"tool_name": "write_note", "recorded": True}
+        assert "registry-secret" not in str(exc.value)
+        assert harness.tool.invocations == 0
+        if replacement_tool is not None:
+            assert replacement_tool.invocations == 0
+        loaded = await harness.approvals.get_by_id(approved.id)
+        assert loaded is not None
+        assert loaded.status == ApprovalStatus.REQUIRES_RECONCILIATION
+        assert loaded.execution_error == (
+            "Tool registry or definition changed after validation; the tool was not invoked"
+        )
+        assert loaded.execution_result is None
+        assert loaded.executed_at == execution_time
+        record = await harness.executions.get_execution(approved.id)
+        assert record is not None
+        assert record.status == ExecutionStatus.REQUIRES_RECONCILIATION
+        events = await harness.audits.get_events_by_approval_id(approved.id)
+        assert [event.event_type for event in events] == [
+            "created",
+            "approved",
+            "execution_claimed",
+            "reconciliation_required",
+        ]
+        assert events[-1].details == {
+            "tool_name": "write_note",
+            "api_key": "[REDACTED]",
+        }
+        assert harness.tool.invocations == 0
+
+        with pytest.raises(InvalidStateTransitionError):
+            await harness.coordinator.execute(
+                approved.id,
+                now=execution_time + timedelta(minutes=1),
+            )
+        assert harness.tool.invocations == 0
+        if replacement_tool is not None:
+            assert replacement_tool.invocations == 0
+
+    @pytest.mark.parametrize("mutation", ["permission", "schema", "schema_permission"])
+    async def test_tool_definition_changes_during_claim_never_invoke_tool(
+        self,
+        database: Database,
+        monkeypatch: pytest.MonkeyPatch,
+        mutation: str,
+    ) -> None:
+        harness = _harness(database)
+        approved = await _approved(harness)
+        original_claim = harness.executions.claim
+
+        async def mutate_after_claim(*args: Any, **kwargs: Any) -> ApprovalRequest:
+            claimed = await original_claim(*args, **kwargs)
+            if mutation == "permission":
+                harness.tool._permission = ToolPermission.ADMIN
+            elif mutation == "schema":
+                harness.tool.schema_arguments["title"].type = "integer"
+            else:
+                harness.tool._schema_permission = ToolPermission.READ
+            return claimed
+
+        monkeypatch.setattr(harness.executions, "claim", mutate_after_claim)
+
+        with pytest.raises(ReconciliationRequiredError) as exc:
+            await harness.coordinator.execute(approved.id, now=BASE_TIME + timedelta(minutes=1))
+
+        assert exc.value.details == {"tool_name": "write_note", "recorded": True}
+        assert harness.tool.invocations == 0
+        loaded = await harness.approvals.get_by_id(approved.id)
+        assert loaded is not None
+        assert loaded.status == ApprovalStatus.REQUIRES_RECONCILIATION
+        assert loaded.execution_error == (
+            "Tool registry or definition changed after validation; the tool was not invoked"
+        )
+        assert loaded.execution_result is None
+        record = await harness.executions.get_execution(approved.id)
+        assert record is not None and record.status == ExecutionStatus.REQUIRES_RECONCILIATION
+        events = await harness.audits.get_events_by_approval_id(approved.id)
+        assert events[-1].event_type == "reconciliation_required"
+
     async def test_schema_default_change_blocks_argument_revalidation(
         self,
         database: Database,

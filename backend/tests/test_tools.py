@@ -213,6 +213,36 @@ class TestToolRegistry:
         self.registry.clear()
         assert len(self.registry.list_tools()) == 0
 
+    def test_generation_tracks_successful_mutations_only(self) -> None:
+        """Generation changes on every successful mutation and not on failures."""
+        assert self.registry.generation == 0
+        sample = SampleTool()
+        self.registry.register(sample)
+        assert self.registry.generation == 1
+        assert self.registry.is_unchanged("sample_tool", sample, 1) is True
+        assert self.registry.is_unchanged("sample_tool", sample, 0) is False
+
+        with pytest.raises(ToolRegistrationError):
+            self.registry.register(SampleTool())
+        assert self.registry.generation == 1
+        with pytest.raises(ToolNotFoundError):
+            self.registry.unregister("unknown")
+        assert self.registry.generation == 1
+
+        write = WriteTool()
+        self.registry.register(write)
+        assert self.registry.generation == 2
+        assert self.registry.is_unchanged("sample_tool", sample, 1) is False
+        assert self.registry.is_unchanged("write_tool", write, 2) is True
+
+        self.registry.unregister("sample_tool")
+        assert self.registry.generation == 3
+        assert self.registry.is_unchanged("sample_tool", sample, 1) is False
+
+        self.registry.clear()
+        assert self.registry.generation == 4
+        assert self.registry.is_unchanged("write_tool", write, 2) is False
+
 
 class TestGlobalRegistry:
     """Tests for global registry functions."""
