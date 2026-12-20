@@ -1,0 +1,417 @@
+# Approval HTTP API (M1.2D)
+
+The M1.2D HTTP API exposes the existing approval application layer
+(`ApprovalService` and `ExecutionCoordinator`) under `/api/v1`. Routes validate
+transport input, call the service or coordinator, and serialize responses; they do
+not write persistence records, reimplement lifecycle policy, or invoke tools directly.
+
+- **Base path:** `/api/v1`
+- **Content type:** `application/json`
+- **Authentication:** none in M1.2D (see [Limitations](#limitations))
+- **Interactive docs:** `/docs`, `/redoc`, and the schema at `/openapi.json`
+- **Source:** `backend/app/api/` and `backend/app/main.py`
+
+For domain semantics, transaction boundaries, and failure handling see
+[`docs/approval-engine.md`](approval-engine.md).
+
+## Application Lifecycle and Shared Resources
+
+`create_app()` in `backend/app/main.py` accepts optional `settings` and `registry`
+arguments for tests and embedding. Its FastAPI lifespan:
+
+1. Initializes one SQLite `Database` (creating/migrating the schema) and one set of
+   approval, audit, and execution repositories.
+2. Constructs one `ApprovalService` and one `ExecutionCoordinator` using the app's
+   `ToolRegistry`, and stores the shared instances on `app.state`.
+3. Closes the database on shutdown (including if startup fails).
+
+Routes obtain these shared instances through `get_approval_service` and
+`get_execution_coordinator` in `backend/app/api/dependencies.py`. No route opens a
+per-request database connection or constructs a service/coordinator. Tests can
+replace the dependencies with `app.dependency_overrides`.
+
+The default application registers the built-in mock tools (`calculate`,
+`get_system_info`, `create_note`). `calculate` and `get_system_info` are `READ`/`NONE`
+tools and are rejected by approval creation with `409 tool_policy_error`; `create_note`
+is `WRITE`/`HUMAN` and is usable with the approval workflow. It simulates note creation
+and does not contact external services.
+
+## Data Model
+
+### Approval statuses
+
+| Status | Meaning |
+|---|---|
+| `pending` | Awaiting an approve/reject decision; may expire |
+| `approved` | Human-approved and eligible for one execution attempt; may expire |
+| `rejected` | Terminal decision; cannot be approved or executed |
+| `expired` | Terminal due-expiry outcome; cannot be decided or executed |
+| `executing` | Atomically claimed by the coordinator; tool invocation is underway or a prior crash left this state |
+| `completed` | Terminal success with `execution_result` persisted |
+| `failed` | Terminal confirmed no-side-effect failure with sanitized `execution_error` |
+| `requires_reconciliation` | Terminal ambiguous outcome with sanitized `execution_error` and `reconciliation_notes` |
+
+### Approval response object
+
+All approval endpoints return this schema (`ApprovalResponse`, `extra="forbid"`):
+
+```json
+{
+  "id": "0f8e5b52d8c14a17",
+  "tool_name": "create_note",
+  "arguments": {"title": "Meeting notes", "body": "Follow up"},
+  "status": "pending",
+  "created_at": "2026-12-20T12:00:00",
+  "updated_at": "2026-12-20T12:00:00",
+  "expires_at": null,
+  "execution_result": null,
+  "execution_error": null,
+  "executed_at": null,
+  "reconciliation_notes": null
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | string | 16-character lowercase hex identifier |
+| `tool_name` | string | Registered tool captured at creation |
+| `arguments` | object | Validated JSON arguments; stored immutable in the domain and returned as an independent copy |
+| `status` | string | One of the statuses above |
+| `created_at` | datetime | UTC timestamp |
+| `expires_at` | datetime or null | Optional expiry; the request expires when `expires_at <= now` |
+| `execution_result` | any JSON or null | Tool result data for `completed` requests |
+| `execution_error` | string or null | Sanitized error for `failed` or `requires_reconciliation` requests |
+| `executed_at` | datetime or null | Set after the claim when execution starts |
+| `reconciliation_notes` | string or null | Sanitized notes for `requires_reconciliation` |
+
+Timestamps are serialized as naive UTC ISO 8601 strings (no timezone suffix).
+`actor` and `details` are never returned in the response; they are audit context only.
+
+## Endpoints
+
+| Method | Path | Success | Purpose |
+|---|---|---|---|
+| `POST` | `/api/v1/approvals` | `201` | Create a pending approval request |
+| `GET` | `/api/v1/approvals/pending` | `200` | Expire due pending requests and list unexpired pending requests |
+| `GET` | `/api/v1/approvals/{approval_id}` | `200` | Retrieve an approval request |
+| `POST` | `/api/v1/approvals/{approval_id}/approve` | `200` | Approve a pending request |
+| `POST` | `/api/v1/approvals/{approval_id}/reject` | `200` | Reject a pending request |
+| `POST` | `/api/v1/approvals/{approval_id}/execute` | `200` | Execute an approved request exactly once |
+| `GET` | `/api/v1/health` | `200` | Existing service health check |
+
+### Request schemas
+
+All request bodies and query parameters are strictly validated with Pydantic v2.
+Unknown fields are rejected (`extra="forbid"`). Values must be finite,
+JSON-compatible data (no `NaN`/`Infinity`).
+
+#### `ApprovalCreateRequest` (`POST /api/v1/approvals`)
+
+| Field | Type | Required | Constraints |
+|---|---|---|---|
+| `tool_name` | string | yes | 1–128 characters, non-blank; must name a registered tool |
+| `arguments` | object | no | Defaults to `{}`; validated against the tool's schema and stored immutable |
+| `actor` | string or null | no | 1–200 characters, non-blank; self-asserted audit label |
+| `expires_at` | datetime string or null | no | ISO 8601; must be later than the server's current UTC time; naive values are treated as UTC |
+| `details` | object or null | no | JSON audit context; sanitized and cannot override trusted metadata |
+
+Trusted permission metadata (`permission`, `approval_requirement`), lifecycle fields
+(`status`, `id`, timestamps, `execution_result`, etc.), and any other unknown field
+are rejected with `422 request_validation_error`. The service reads permission and
+approval metadata from the registered tool.
+
+#### `ApprovalActionRequest` (approve, reject, execute)
+
+The body is optional for all three action endpoints. When supplied, it accepts only:
+
+| Field | Type | Required | Constraints |
+|---|---|---|---|
+| `actor` | string or null | no | 1–200 characters, non-blank; self-asserted audit label |
+| `details` | object or null | no | JSON audit context; sanitized and cannot override trusted metadata |
+
+#### Query parameters (`GET /api/v1/approvals/pending`)
+
+| Parameter | Type | Default | Constraints |
+|---|---|---|---|
+| `limit` | integer | `100` | `1 <= limit <= 100` |
+| `offset` | integer | `0` | `offset >= 0` |
+
+#### Path parameter (`{approval_id}`)
+
+A non-empty string of 1–64 characters. Normal identifiers are 16-character
+lowercase hex strings; malformed but structurally valid identifiers are looked up
+and return `404 approval_not_found`. Identifiers longer than 64 characters fail path
+validation with `422 request_validation_error`.
+
+### `POST /api/v1/approvals`
+
+Validates the tool and arguments, derives trusted metadata from the registry, and
+atomically persists a `pending` request with its `created` audit event.
+
+```http
+POST /api/v1/approvals
+Content-Type: application/json
+```
+
+```json
+{
+  "tool_name": "create_note",
+  "arguments": {"title": "Meeting notes", "body": "Follow up with the team"},
+  "actor": "requester@example.com",
+  "expires_at": "2027-01-01T00:00:00Z",
+  "details": {"source": "web"}
+}
+```
+
+Response `201 Created`:
+
+```json
+{
+  "id": "0f8e5b52d8c14a17",
+  "tool_name": "create_note",
+  "arguments": {"title": "Meeting notes", "body": "Follow up with the team"},
+  "status": "pending",
+  "created_at": "2026-12-20T12:00:00",
+  "updated_at": "2026-12-20T12:00:00",
+  "expires_at": "2027-01-01T00:00:00",
+  "execution_result": null,
+  "execution_error": null,
+  "executed_at": null,
+  "reconciliation_notes": null
+}
+```
+
+Possible errors: `422 request_validation_error`, `422 validation_error` (tool argument
+or expiry validation), `404 tool_not_found`, `409 tool_policy_error`, `500 internal_error`.
+
+### `GET /api/v1/approvals/pending`
+
+Expires all due `pending` requests (via `ApprovalService.list_pending` ->
+`expire_due`) and returns unexpired `pending` requests ordered by
+`(created_at, id)` ascending.
+
+```http
+GET /api/v1/approvals/pending?limit=50&offset=0
+```
+
+Response `200 OK` (`ApprovalListResponse`):
+
+```json
+{
+  "items": [
+    {
+      "id": "0f8e5b52d8c14a17",
+      "tool_name": "create_note",
+      "arguments": {"title": "Meeting notes", "body": "Follow up with the team"},
+      "status": "pending",
+      "created_at": "2026-12-20T12:00:00",
+      "updated_at": "2026-12-20T12:00:00",
+      "expires_at": null,
+      "execution_result": null,
+      "execution_error": null,
+      "executed_at": null,
+      "reconciliation_notes": null
+    }
+  ],
+  "limit": 50,
+  "offset": 0
+}
+```
+
+Possible errors: `422 request_validation_error`, `500 internal_error`.
+
+### `GET /api/v1/approvals/{approval_id}`
+
+Returns the persisted current state. The route calls `ApprovalService.get_by_id()`
+and maps a `None` result to `404 approval_not_found`.
+
+Possible errors: `404 approval_not_found`, `422 request_validation_error`,
+`500 internal_error`.
+
+### `POST /api/v1/approvals/{approval_id}/approve`
+
+Transitions a `pending`, unexpired request to `approved`, appends an `approved` audit
+event, and records the supplied actor/details. If the request is already due, expiry
+is persisted first and the response is `409 approval_expired`. Repeating an already
+applied decision (for example approving an already `approved` request) returns
+`409 conflict` with `current_status`; any other non-pending state returns
+`409 invalid_state_transition` with `from_status` and `to_status`.
+
+```http
+POST /api/v1/approvals/0f8e5b52d8c14a17/approve
+Content-Type: application/json
+```
+
+```json
+{"actor": "reviewer@example.com", "details": {"comment": "Looks good"}}
+```
+
+Response `200 OK`: the updated `ApprovalResponse` with `"status": "approved"`.
+
+Possible errors: `404 approval_not_found`, `409 approval_expired`, `409 conflict`,
+`409 invalid_state_transition`, `422 request_validation_error`, `500 internal_error`.
+
+### `POST /api/v1/approvals/{approval_id}/reject`
+
+Transitions a `pending`, unexpired request to `rejected` with a `rejected` audit
+event. Due requests are expired first and return `409 approval_expired`; repeating an
+already applied rejection returns `409 conflict`, and other non-pending states return
+`409 invalid_state_transition`.
+
+Response `200 OK`: the updated `ApprovalResponse` with `"status": "rejected"`.
+
+Possible errors: `404 approval_not_found`, `409 approval_expired`, `409 conflict`,
+`409 invalid_state_transition`, `422 request_validation_error`, `500 internal_error`.
+
+### `POST /api/v1/approvals/{approval_id}/execute`
+
+Calls `ExecutionCoordinator.execute()`, which:
+
+1. Loads the request (`404 approval_not_found` if missing).
+2. Persists expiry for a due `pending` or `approved` request (`409 approval_expired`);
+   refuses `expired` requests; rejects `executing` with `409 conflict` and other
+   non-approved states with `409 invalid_state_transition`.
+3. Re-resolves the tool (`404 tool_not_found` if unregistered) and revalidates its
+   policy metadata, the created audit metadata, and the persisted arguments.
+4. Atomically claims the request (`approved -> executing`, execution record, and
+   `execution_claimed` audit event in one transaction).
+5. Rechecks the registry snapshot after the claim, invokes the tool outside any
+   database transaction, and persists exactly one outcome.
+
+```http
+POST /api/v1/approvals/0f8e5b52d8c14a17/execute
+Content-Type: application/json
+```
+
+```json
+{"actor": "runner@example.com", "details": {"channel": "api"}}
+```
+
+Response `200 OK` on success: the `ApprovalResponse` with `"status": "completed"`,
+`execution_result` containing the serialized tool result, and `executed_at` set.
+
+Outcome mapping:
+
+| Tool outcome | Persisted status | HTTP response |
+|---|---|---|
+| Success result serialized and its `completed` transition persisted | `completed` | `200` approval |
+| `ConfirmedNoSideEffectError` or `ToolResult(success=False, confirmed_no_side_effect=True)` | `failed` | `409 execution_failed` |
+| Ambiguous outcome, registry mutation after claim, unexpected exception, or `completed` persistence failure; reconciliation persisted | `requires_reconciliation` | `409 reconciliation_required` with `details.recorded = true` |
+| Ambiguous outcome whose reconciliation record could not be persisted | stays `executing` | `500 reconciliation_required` with `details.recorded = false` |
+
+No automatic retries occur. Repeating `execute` on a terminal state returns
+`409 invalid_state_transition`; repeating on an `executing` request returns
+`409 conflict`; the tool is not invoked again.
+
+Possible errors: `404 approval_not_found`, `404 tool_not_found`,
+`409 tool_policy_error`, `409 invalid_state_transition`, `409 conflict`,
+`409 approval_expired`, `409 execution_failed`, `409 reconciliation_required`,
+`500 reconciliation_required`, `422 validation_error`, `422 request_validation_error`,
+`500 internal_error`.
+
+## Error Envelope and Codes
+
+Every error response uses the `ErrorResponse` schema:
+
+```json
+{
+  "error": {
+    "code": "approval_not_found",
+    "message": "Approval request not found",
+    "details": {"approval_id": "0000000000000000"}
+  }
+}
+```
+
+- `code` is a stable `ErrorCode` enum value suitable for client branching.
+- `message` is a safe, bounded human-readable summary.
+- `details` is a JSON object containing only allowlisted safe scalar context.
+- Error responses never include stack traces, exception class names, SQL, database
+  paths, raw request bodies, raw input values, or secrets. `422` request validation
+  details contain only `loc`, `msg`, and `type` for each sanitized validation error
+  (up to 50 entries). Execution failures use fixed messages and never echo exception
+  text. Audit details and persisted `execution_error`/`reconciliation_notes` are
+  sanitized/redacted by the service/coordinator.
+
+| Code | HTTP status | When |
+|---|---|---|
+| `request_validation_error` | `422` | Pydantic request body, path, or query validation failure, including malformed JSON, unknown fields, non-finite numbers, and invalid pagination |
+| `validation_error` | `422` | Domain validation through the service/coordinator (tool arguments, expiry in the past, persisted-argument/schema revalidation) |
+| `approval_not_found` | `404` | Missing approval in get, decision, or execute operations; `details.approval_id` |
+| `tool_not_found` | `404` | Unknown tool at creation/execution or tool unregistered before execution; `details.tool_name` |
+| `tool_policy_error` | `409` | Tool approval policy violation, metadata mismatch, or registry mutation detected during validation; safe details may include `reason`, `tool_name` |
+| `invalid_state_transition` | `409` | Lifecycle transition not allowed from the current state; `details.from_status`, `details.to_status` |
+| `conflict` | `409` | Concurrent/conflicting state change (for example duplicate approve, repeated reject, already executing); `details.approval_id`, `details.current_status` |
+| `approval_expired` | `409` | Due/expired approval; `details.approval_id`, `details.current_status` |
+| `execution_failed` | `409` | Confirmed no-side-effect tool failure persisted as `failed`; `details.approval_id`, optional `details.tool_name` |
+| `reconciliation_required` | `409` or `500` | Ambiguous outcome requiring manual reconciliation; `409` when recorded (`details.recorded: true`), `500` when the reconciliation record could not be persisted (`details.recorded: false`); may include `details.tool_name` |
+| `internal_error` | `500` | Unexpected exception or persistence/application error that is not more specifically mapped; fixed message, empty `details` |
+| `not_found` | `404` | Unknown HTTP route; empty `details` |
+| `method_not_allowed` | `405` | Known route with unsupported HTTP method; empty `details` |
+| `http_error` | other `HTTPException` status | Framework HTTP exception without a more specific code/mapping |
+
+Examples:
+
+```json
+{
+  "error": {
+    "code": "tool_policy_error",
+    "message": "Tool 'calculate' does not require human approval",
+    "details": {"reason": "approval_not_required", "tool_name": "calculate"}
+  }
+}
+```
+
+```json
+{
+  "error": {
+    "code": "reconciliation_required",
+    "message": "Tool execution outcome requires manual reconciliation",
+    "details": {
+      "approval_id": "0f8e5b52d8c14a17",
+      "recorded": true,
+      "tool_name": "create_note"
+    }
+  }
+}
+```
+
+## Lifecycle, Expiry, Audit, and Security Notes
+
+- **Server clock only:** HTTP routes do not accept a caller-supplied clock. Expiry is
+  evaluated using the server's current UTC time (including `expires_at <= now`).
+- **No expire endpoint:** There is no `POST .../expire` route. Due `pending` requests
+  are expired by `GET /api/v1/approvals/pending`; due `pending`/`approved` requests are
+  expired by approve/reject/execute as described above. No background scheduler,
+  timer, or worker exists.
+- **Trusted metadata:** `permission` and `approval_requirement` are derived from the
+  `ToolRegistry`, recorded in the `created` audit event, and rechecked at execution.
+  They cannot be supplied or overridden via HTTP. Caller `details` cannot override
+  trusted fields or redaction.
+- **Audit trail:** Each successful create/decision/expiry/claim/outcome writes an
+  append-only audit event in the same transaction as the state change. The HTTP
+  `actor` is an unauthenticated, self-asserted label for audit correlation only.
+- **Serialization safety:** Domain arguments are deep-frozen; responses construct
+  independent copies. Persistence records are never returned directly.
+- **Concurrency:** Decision and execution transitions are guarded in SQLite
+  transactions (`BEGIN IMMEDIATE`). Competing approve calls yield one `200` and one
+  `409`; an approved request can be claimed and executed at most once.
+- **OpenAPI:** `/openapi.json` documents the six approval routes plus health, strict
+  request/response schemas, custom `ErrorResponse` models for `404`/`409`/`422`/`500`,
+  query bounds, and no security schemes (since no auth is implemented).
+
+## Limitations
+
+- **No authentication or authorization.** Do not expose this API as a trusted
+  external service. Any caller can create/approve/reject/execute requests and supply
+  arbitrary `actor` labels. Request authentication/authorization is deferred.
+- **No approval inbox UI or orchestrator integration.** The agent orchestrator is not
+  yet wired to `ApprovalService`/`ExecutionCoordinator`; these routes are the M1.2D
+  HTTP foundation only.
+- **No Google Workspace integrations.** Google Sheets, Gmail, and Google Calendar
+  clients/tools are not implemented (planned for M2). Only the M1.1 mock tools are
+  registered by default; `create_note` is simulated.
+- **No automatic retries, background expiry/reconciliation workers, or distributed
+  locking.** The `executing` state is never auto-reclaimed after a crash and there is
+  no HTTP route to mutate a `requires_reconciliation` request; reconciliation is an
+  explicit operator/application-layer action.

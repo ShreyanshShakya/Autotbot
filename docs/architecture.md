@@ -17,10 +17,10 @@ Autobot follows a modular, layered architecture that separates concerns between 
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                           API LAYER (FastAPI)                           │
 │  ┌─────────────────────────────────────────────────────────────────┐   │
-│  │  Routes: /api/v1/health  |  /api/v1/agent  |  /api/v1/tools    │   │
+│  │  Routes: /api/v1/health | /api/v1/approvals | /api/v1/agent | /api/v1/tools │   │
 │  └─────────────────────────────────────────────────────────────────┘   │
 │  ┌─────────────────────────────────────────────────────────────────┐   │
-│  │  Middleware: CORS, Request Logging, Error Handling (Future)    │   │
+│  │  Middleware: Error Handling (implemented) | CORS, Logging (Future) │   │
 │  └─────────────────────────────────────────────────────────────────┘   │
 └────────────────────────────────┬──────────────────────────────────────┘
                                  │
@@ -79,9 +79,9 @@ Autobot follows a modular, layered architecture that separates concerns between 
 ## Module Responsibilities
 
 ### `app/main.py` — Application Entry Point
-- FastAPI application factory
-- Lifespan management (startup/shutdown)
-- Router registration
+- FastAPI application factory (`create_app`) with optional injected settings and tool registry
+- Lifespan management: initializes one shared SQLite database, repositories, `ApprovalService`, and `ExecutionCoordinator` on `app.state` at startup and closes the database on shutdown
+- Centralized exception handler registration and router registration
 - Uvicorn entry point
 
 ### `app/core/config.py` — Configuration Management
@@ -100,6 +100,14 @@ Autobot follows a modular, layered architecture that separates concerns between 
 - `GET /api/v1/health` — Service health check
 - Returns service status and name
 - No authentication required
+
+### `app/api/` — Approval HTTP API (M1.2D)
+- `dependencies.py` — FastAPI dependencies returning the lifespan-owned `ApprovalService` and `ExecutionCoordinator` from `app.state`; tests can override them with `app.dependency_overrides`
+- `schemas.py` — Strict Pydantic v2 request/response schemas (`extra="forbid"`, finite JSON validation, bounded fields), `ErrorCode` enum, and the stable `ErrorResponse` envelope; transport schemas stay separate from domain/persistence models and never accept trusted permission metadata
+- `routes/approvals.py` — `POST /api/v1/approvals`, `GET /api/v1/approvals/pending`, `GET /api/v1/approvals/{approval_id}`, and `POST .../{approve,reject,execute}`; routes call only `ApprovalService` or `ExecutionCoordinator`, never tools or repositories directly
+- `errors.py` — Centralized exception handlers mapping domain, validation, HTTP, persistence, and unexpected errors to structured responses with stable machine-readable codes, sanitized messages/details, and no stack traces or SQL/internal text
+- **Status: ✅ Implemented in M1.2D**
+- No authentication/authorization, approval inbox UI, orchestrator integration, or Google Workspace routes are included; see [`docs/api.md`](api.md).
 
 ### `app/agent/llm_client.py` — LLM Integration
 - `LLMClient` — AsyncOpenAI wrapper for OpenRouter
@@ -137,14 +145,15 @@ Autobot follows a modular, layered architecture that separates concerns between 
 - `CreateNoteTool` — Note creation simulation (WRITE, HUMAN approval)
 - Used for testing and demonstration of agent orchestration
 
-### `app/approval/` — Approval Engine (M1.2A–M1.2C)
+### `app/approval/` — Approval Engine (M1.2A–M1.2D)
 - `models.py` — Approval request/status models, state machine including `APPROVED -> EXPIRED`, audit event model (M1.2A)
 - `repositories/` — SQLite approval, audit, and execution persistence, including atomic due expiry with same-transaction audit (M1.2B)
 - `service.py` — `ApprovalService` validation, lifecycle, listing, and expiry; optional `get_by_id()` returns `None` while operations requiring an existing request raise `ApprovalNotFoundError` (M1.2C)
 - `execution.py` — `ExecutionCoordinator` revalidation, persisted expiry, registry-snapshot checks, atomic claim, execution, confirmed/ambiguous outcomes (M1.2C)
-- **Status: ✅ Application service and execution coordination implemented (M1.2C); HTTP/orchestrator integration planned (M1.2D)**
-- M1.2D HTTP adapters should map `ApprovalNotFoundError` to HTTP 404 without changing the optional `get_by_id()` lookup contract.
-- See [`docs/approval-engine.md`](approval-engine.md) for lifecycle, transaction boundaries, failure/reconciliation semantics, and limitations.
+- `app/api/` — HTTP API foundation over the service and coordinator with strict schemas, shared lifespan resources, six approval/execution routes, and centralized structured errors (M1.2D)
+- **Status: ✅ Implemented through M1.2D (HTTP API foundation); orchestrator integration, inbox UI, and authentication remain deferred**
+- The HTTP retrieval route maps a `None` `get_by_id()` lookup and `ApprovalNotFoundError` from mutation/execution operations to HTTP 404 without changing the optional lookup contract.
+- See [`docs/approval-engine.md`](approval-engine.md) for lifecycle, transaction boundaries, failure/reconciliation semantics, and limitations, and [`docs/api.md`](api.md) for the HTTP contract.
 
 ## Agent Execution Flow (M1.1 Implemented)
 
@@ -278,6 +287,7 @@ The `ToolRegistry` is the central authority for tool management:
 3. **Application controls execution** — Orchestrator calls `tool.execute()`
 4. **Credentials isolated** — Tools receive only necessary auth tokens
 5. **Audit trail** — All tool executions logged with user, tool, args, result
+6. **Approval boundary** — Approval and execution routes call only `ApprovalService` and `ExecutionCoordinator`; the coordinator revalidates registry/arguments and atomically claims an approved request before invoking a tool outside any database transaction
 
 ## Future Google Workspace Integrations (M2)
 
@@ -344,19 +354,19 @@ The `ToolRegistry` is the central authority for tool management:
 | Calendar Tool | - | 🔄 Planned (M2) |
 | Auth Manager | - | 🔄 Planned (M2) |
 | Approval Engine | `approval/models.py`, `approval/service.py`, `approval/execution.py` | ✅ M1.2A–C Implemented |
+| Approval HTTP API | `api/dependencies.py`, `api/schemas.py`, `api/errors.py`, `api/routes/approvals.py` | ✅ M1.2D Implemented |
 | Audit Logging | `repositories/audit_repository.py`, `approval/execution.py` | ✅ M1.2B–C Implemented |
 
 ---
 
-**Note:** This document describes the architecture as of M1.2C. The following components are implemented:
+**Note:** This document describes the architecture as of M1.2D. The following components are implemented:
 
 - ✅ Foundation: Configuration, API, tool infrastructure, LLM client
 - ✅ M1.1: Agent orchestration loop, conversation management, permission enforcement, mock tools
 - ✅ M1.2A: Approval domain models and state machine
 - ✅ M1.2B: SQLite persistence, approval/audit/execution repositories
 - ✅ M1.2C: Approval application service and safe execution coordination (see `docs/approval-engine.md`)
-- 🔄 M1.2D (Planned): Approval API/routes and orchestrator integration
-- 🔄 M2 (Planned): Google Workspace integrations (Sheets, Gmail, Calendar)
-- 🔄 M3+ (Future): Frontend, production hardening, multi-tenancy
+- ✅ M1.2D: Approval HTTP API foundation, strict schemas, shared lifespan resources, and centralized error handling (see `docs/api.md`)
+- 🔄 Planned/Deferred: API authentication/authorization, approval inbox UI, orchestrator integration with the approval service, background workers, Google Workspace integrations (M2), frontend, production hardening, multi-tenancy
 
-The agent execution loop is functional with mocked tools and enforces application-level permissions. Google integrations are not yet implemented.
+The agent execution loop currently runs with mock tools and enforces application-level permissions; it is not yet wired to the approval service. The approval HTTP API has no authentication. Google integrations are not yet implemented.

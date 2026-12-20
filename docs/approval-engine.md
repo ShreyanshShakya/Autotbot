@@ -1,6 +1,6 @@
-# Approval Engine: Application Service and Execution Coordination (M1.2C)
+# Approval Engine: Application Service, Execution Coordination, and HTTP API (M1.2A–M1.2D)
 
-M1.2C adds the application layer on top of the M1.2A approval domain models and the
+M1.2C added the application layer on top of the M1.2A approval domain models and the
 M1.2B SQLite repositories. It provides two components:
 
 - `ApprovalService` (`backend/app/approval/service.py`) — creates, retrieves, lists,
@@ -9,8 +9,12 @@ M1.2B SQLite repositories. It provides two components:
   request, enforces expiry, claims it atomically, executes its tool exactly once, and
   persists the outcome.
 
-M1.2C intentionally stops before HTTP routes, an approval inbox UI, or orchestrator
-integration. Those integration points belong to M1.2D.
+M1.2D adds the HTTP API foundation over those components: strict request/response
+schemas, centralized structured error handling, shared application-scoped resources, and
+routes that call `ApprovalService` or `ExecutionCoordinator` only. M1.2D intentionally
+does not add authentication/authorization, an approval inbox UI, orchestrator
+integration, Google Workspace integrations, background workers, automatic retries, or a
+distributed lock. See [`docs/api.md`](api.md) for the complete HTTP contract and examples.
 
 ## Responsibilities
 
@@ -21,6 +25,7 @@ integration. Those integration points belong to M1.2D.
 | `ApprovalRepository` / `ExecutionRepository` | Own all lifecycle SQL and transactions. Service and coordinator delegate state changes to these repositories; they do not duplicate persistence logic. |
 | `ToolRegistry` / `BaseTool` | Authoritative source of tool names, permission/approval metadata, schemas, argument validation, and registry generation. `BaseTool` documents the confirmed versus ambiguous failure contract. |
 | `AuditRepository` | Append-only audit trail. Creation, decision, expiry, claim, and outcome events are written in the same transaction as the corresponding state change. |
+| HTTP API (`app/api/`) | FastAPI dependencies return the shared application-scoped service and coordinator; Pydantic request/response schemas define the public contract; centralized exception handlers return stable error envelopes; routes create, retrieve, list, decide, and execute approvals without direct persistence or tool invocation. |
 
 ### `ApprovalService`
 
@@ -35,8 +40,9 @@ integration. Those integration points belong to M1.2D.
 - `get_by_id` is an optional read-only lookup: it returns the request or `None` when the
   identifier is absent and never raises `ApprovalNotFoundError`. Operations that require
   an existing request (`approve`, `reject`, `expire`, and coordinator `execute`) raise
-  `ApprovalNotFoundError` instead. M1.2D HTTP adapters should map that exception to
-  HTTP 404 without changing the service contract; no HTTP routes exist in M1.2C.
+  `ApprovalNotFoundError` instead. The M1.2D HTTP retrieval route maps a `None` lookup to
+  HTTP 404 without changing the optional service contract; the mutation routes and
+  `execute` rely on `ApprovalNotFoundError` for 404 mapping.
 - `list_pending` first expires due `PENDING` requests (`expire_due`, with optional audit
   actor), then returns unexpired pending requests ordered by `created_at ASC,
   approval_id ASC`. Pagination is validated (`limit >= 1`, `offset >= 0`).
@@ -219,8 +225,10 @@ notes, and append-only audit events, is persisted in SQLite:
 
 ## Caller-Driven Expiry
 
-There is no background scheduler or timer in M1.2C. Callers supply `now` (defaulting to
-current naive UTC) when invoking service or coordinator operations:
+There is no background scheduler or timer in the approval engine. Callers supply `now`
+(defaulting to current naive UTC) when invoking service or coordinator operations. HTTP
+routes do not accept a client-supplied clock; they use the server's current UTC time.
+The service/coordinator API remains injectable for deterministic tests:
 
 - `expire_due` bulk-expires all due pending requests (pending behavior preserved).
 - `list_pending` calls `expire_due` before listing.
@@ -238,6 +246,45 @@ current naive UTC) when invoking service or coordinator operations:
 - A request without `expires_at` never expires. A request expires at the boundary
   `expires_at <= now`.
 
+## HTTP API Adapter (M1.2D)
+
+`create_app()` in `backend/app/main.py` initializes one shared `Database`, repositories,
+`ApprovalService`, and `ExecutionCoordinator` on `app.state` during lifespan startup and
+closes the database on shutdown. FastAPI dependencies return these shared instances, so
+routes do not open per-request databases or construct services. Tests can inject
+`Settings`/`ToolRegistry` into `create_app()` and replace dependencies with
+`app.dependency_overrides`.
+
+| Method and path | Service call | Success |
+|---|---|---|
+| `POST /api/v1/approvals` | `ApprovalService.create` | `201` approval |
+| `GET /api/v1/approvals/pending?limit=100&offset=0` | `ApprovalService.list_pending` | `200` paginated pending list |
+| `GET /api/v1/approvals/{approval_id}` | `ApprovalService.get_by_id` (missing -> 404) | `200` approval |
+| `POST /api/v1/approvals/{approval_id}/approve` | `ApprovalService.approve` | `200` approval |
+| `POST /api/v1/approvals/{approval_id}/reject` | `ApprovalService.reject` | `200` approval |
+| `POST /api/v1/approvals/{approval_id}/execute` | `ExecutionCoordinator.execute` | `200` completed approval |
+
+- Request schemas (`ApprovalCreateRequest`, optional `ApprovalActionRequest`) use
+  `extra="forbid"` and bounded fields. Trusted `permission` and `approval_requirement`
+  values are never accepted from HTTP clients; the service derives them from the
+  `ToolRegistry`. `actor` is an unauthenticated, self-asserted audit label and `details`
+  is optional audit context subject to service sanitization/override rules.
+- Responses use explicit `ApprovalResponse`/`ApprovalListResponse` schemas. Persisted
+  arguments are deep-frozen in the domain model; response serialization returns a thawed
+  independent copy. No persistence models are returned directly.
+- Error handling is centralized in `app/api/errors.py`. Status mapping is: missing
+  approval/tool `404`; request/schema or domain validation `422`; policy/conflict/expired/
+  invalid-transition/confirmed-execution-failure/recorded-reconciliation `409`;
+  unrecorded reconciliation persistence failure and unexpected/persistence errors `500`.
+  Every error uses `{"error": {"code", "message", "details"}}`; raw inputs, stack traces,
+  SQL/paths, and internal exception text are omitted.
+- The HTTP routes do not execute tools directly, do not reimplement lifecycle/expiry
+  policy, and do not add a `POST .../expire` route. Due expiry occurs through
+  `list_pending` (bulk pending expiry), due `approve`/`reject`, and `execute` pre-checks as
+  described above. There is no background expiry/reconciliation worker.
+- Authentication/authorization, the streamlit inbox UI, orchestrator integration,
+  Google Workspace integrations, and distributed locking remain out of scope.
+
 ## Diagnostics and Error Safety
 
 - Errors use the existing hierarchy: `ApprovalError` base; `ConflictError` (and
@@ -247,8 +294,8 @@ current naive UTC) when invoking service or coordinator operations:
   `ReconciliationRequiredError`; and `PersistenceError` for storage failures. Tool
   failures use `ToolError` and its explicit `ConfirmedNoSideEffectError` subclass.
 - `ApprovalService.get_by_id()` returns `None` for a missing request, while mutation
-  operations and coordinator `execute` raise `ApprovalNotFoundError`. M1.2D HTTP adapters
-  should map `ApprovalNotFoundError` to HTTP 404.
+  operations and coordinator `execute` raise `ApprovalNotFoundError`. The M1.2D HTTP API
+  maps that exception (and a `None` retrieval) to HTTP 404 `approval_not_found`.
 - Repository errors never expose raw SQLite messages; provider/SQLite exception text is
   not copied into raised messages or audit records.
 - Tool failure and reconciliation diagnostics are sanitized before persistence and error
@@ -260,8 +307,13 @@ current naive UTC) when invoking service or coordinator operations:
 
 ## Limitations
 
-- `actor` is a caller-supplied label, not an authenticated identity.
-- There is no background expiry scheduler, retry worker, or reconciliation process.
+- `actor` is a caller-supplied label, not an authenticated identity. The M1.2D HTTP API
+  has no authentication or authorization and must not be exposed as a trusted external
+  service without adding an auth layer.
+- There is no background expiry scheduler, retry worker, or reconciliation process, and no
+  HTTP route to mutate a `REQUIRES_RECONCILIATION` request.
+- The HTTP API exposes only the approval engine for registered tools. Google Sheets, Gmail,
+  and Google Calendar integrations are not implemented (planned for M2).
 - `expire_due` bulk expiry remains pending-only; due approved requests expire through
   `expire` or the coordinator pre-check and claim enforcement.
 - Expiry is checked before claim and inside the claim transaction; a long-running tool
@@ -277,12 +329,18 @@ current naive UTC) when invoking service or coordinator operations:
 - Concurrency guarantees rely on SQLite write serialization for a single database; this
   is not a distributed execution lock.
 
-## Deferred to M1.2D
+## M1.2D HTTP Scope and Remaining Deferred Work
 
-M1.2C does not add API routes or schemas, request authentication/authorization, an
-approval inbox UI, or orchestrator integration. M1.2D should expose and call
-`ApprovalService` and `ExecutionCoordinator` rather than reimplementing policy,
-validation, claiming, or persistence, and must not bypass the coordinator's revalidation
-and atomic claim. Preserve `ApprovalService.get_by_id()` returning `None` for optional
-lookups and map `ApprovalNotFoundError` from operations requiring an existing request
-(including coordinator `execute`) to HTTP 404.
+M1.2D implements the HTTP API foundation with strict schemas, centralized error handling,
+application lifespan resource wiring, and the six approval/execution routes documented in
+[`docs/api.md`](api.md). It calls `ApprovalService` and `ExecutionCoordinator` rather than
+reimplementing policy, validation, claiming, or persistence, and it preserves
+`ApprovalService.get_by_id()` returning `None` for optional lookups while HTTP maps missing
+requests to 404.
+
+Still deferred: request authentication/authorization, approval inbox/frontend UI,
+orchestrator conversation integration, background expiry/reconciliation workers, automatic
+retries, distributed locking, reconciliation mutation endpoints, and Google Workspace
+integrations. The only executable tools registered by the default app remain the M1.1 mock
+tools (`calculate`, `get_system_info`, `create_note`); `create_note` is simulated and
+requires human approval.
