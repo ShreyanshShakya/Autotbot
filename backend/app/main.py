@@ -14,7 +14,7 @@ from app.api.routes.chat import router as chat_router
 from app.api.routes.health import router as health_router
 from app.approval.execution import ExecutionCoordinator
 from app.approval.service import ApprovalService
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, get_settings, validate_critical_config
 from app.database import Database
 from app.repositories.approval_repository import ApprovalRepository
 from app.repositories.audit_repository import AuditRepository
@@ -41,6 +41,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     print(f"Starting {settings.app_name} v0.1.0")
     print(f"Environment: {settings.app_env}")
     print(f"Debug mode: {settings.debug}")
+
+    # Fail fast on invalid production configuration.
+    validate_critical_config(settings)
 
     configured_registry: ToolRegistry | None = app.state.configured_registry
     if configured_registry is None:

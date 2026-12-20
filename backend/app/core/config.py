@@ -98,8 +98,13 @@ def validate_critical_config(settings: Settings) -> None:
         settings: Application settings instance.
 
     Raises:
-        ValueError: If critical configuration is missing for enabled features.
+        ValueError: If critical configuration is missing for enabled features,
+            or if the insecure default signing secret is used in production.
     """
-    # Only validate OpenRouter config when agent functionality is actually used
-    # This allows the API to start without credentials for health checks
-    pass
+    # Reject the insecure default secret in production environments.
+    if settings.app_env == "production" and settings.auth_secret_is_insecure:
+        raise ValueError(
+            "Refusing to start in production with the default insecure "
+            "auth_secret_key. Set AUTOBOT_AUTH_SECRET_KEY to a strong, "
+            "random value before deploying."
+        )
