@@ -6,6 +6,7 @@ from app.approval.models import (
     ApprovalStatus,
     AuditEvent,
     ExecutionStatus,
+    ensure_valid_transition,
     is_terminal,
     validate_transition,
 )
@@ -16,6 +17,7 @@ __all__ = [
     "ApprovalStatus",
     "AuditEvent",
     "ExecutionStatus",
+    "ensure_valid_transition",
     "is_terminal",
     "validate_transition",
 ]

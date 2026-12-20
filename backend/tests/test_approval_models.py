@@ -1,11 +1,12 @@
 """Tests for approval domain models and state machine."""
 
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 from typing import Any, cast
 
 import pytest
+from pydantic import ValidationError
 
 from app.approval.models import (
     ApprovalRequest,
@@ -15,9 +16,11 @@ from app.approval.models import (
     ExecutionStatus,
     _deep_freeze_arguments,
     _deep_thaw,
+    ensure_valid_transition,
     is_terminal,
     validate_transition,
 )
+from app.core.exceptions import InvalidStateTransitionError
 
 
 class TestApprovalStatus:
@@ -91,28 +94,28 @@ class TestApprovalRequest:
         expires = datetime.utcnow() + timedelta(hours=24)
         executed = datetime.utcnow()
         request = ApprovalRequest(
-            id="custom_id_12345",
+            id="0123456789abcdef",
             tool_name="delete_file",
             arguments={"path": "/tmp/test.txt"},
-            status=ApprovalStatus.APPROVED,
+            status=ApprovalStatus.COMPLETED,
             created_at=datetime(2024, 1, 1, 12, 0, 0),
             updated_at=datetime(2024, 1, 1, 12, 0, 0),
             expires_at=expires,
             execution_result={"deleted": True},
             execution_error=None,
             executed_at=executed,
-            reconciliation_notes="Reconciled manually",
+            reconciliation_notes=None,
         )
 
-        assert request.id == "custom_id_12345"
+        assert request.id == "0123456789abcdef"
         assert request.tool_name == "delete_file"
         assert request.arguments == {"path": "/tmp/test.txt"}
-        assert request.status == ApprovalStatus.APPROVED
+        assert request.status == ApprovalStatus.COMPLETED
         assert request.expires_at == expires
         assert request.execution_result == {"deleted": True}
         assert request.execution_error is None
         assert request.executed_at == executed
-        assert request.reconciliation_notes == "Reconciled manually"
+        assert request.reconciliation_notes is None
 
     def test_original_top_level_input_mutation_does_not_affect_model(self) -> None:
         """Mutating the original top-level input must not alter model arguments."""
@@ -210,18 +213,30 @@ class TestApprovalRequest:
         assert dict(request.arguments) == {"key": "value"}
 
     def test_other_field_assignment_still_works(self) -> None:
-        """Other fields remain assignable while arguments stay locked."""
+        """Other fields remain assignable through valid transitions while arguments stay locked."""
         request = ApprovalRequest(tool_name="test_tool", arguments={"key": "value"})
+        executed = request.created_at + timedelta(seconds=1)
 
         request.status = ApprovalStatus.APPROVED
+        request.status = ApprovalStatus.EXECUTING
+        request.executed_at = executed
+        request.status = ApprovalStatus.COMPLETED
         request.execution_result = {"result": "success"}
-        request.reconciliation_notes = "Checked"
+        request.updated_at = executed
 
-        assert request.status == ApprovalStatus.APPROVED
+        assert request.status == ApprovalStatus.COMPLETED
+        assert request.executed_at == executed
         assert request.execution_result == {"result": "success"}
-        assert request.reconciliation_notes == "Checked"
+        assert request.updated_at == executed
         assert isinstance(request.arguments, MappingProxyType)
         assert request.arguments["key"] == "value"
+
+        with pytest.raises(ValidationError):
+            request.status = ApprovalStatus.PENDING
+
+        assert request.status == ApprovalStatus.COMPLETED
+        assert request.executed_at == executed
+        assert request.execution_result == {"result": "success"}
 
     def test_arguments_none_becomes_empty_mapping(self) -> None:
         """Test that None arguments becomes an empty immutable mapping."""
@@ -232,6 +247,339 @@ class TestApprovalRequest:
 
         assert isinstance(request.arguments, MappingProxyType)
         assert dict(request.arguments) == {}
+
+
+class TestApprovalRequestValidation:
+    """Tests for ApprovalRequest validation invariants."""
+
+    def test_id_must_be_16_char_lowercase_hex(self) -> None:
+        """Explicit IDs must be 16 lowercase hex characters."""
+        request = ApprovalRequest(
+            id="0123456789abcdef",
+            tool_name="test_tool",
+            arguments={},
+        )
+        assert request.id == "0123456789abcdef"
+
+        for invalid_id in (
+            "",
+            "abc",
+            "0123456789abcde",
+            "0123456789abcdef0",
+            "0123456789ABCDEF",
+            "0123456789abcdeg",
+            "custom_id_12345",
+        ):
+            with pytest.raises(ValidationError):
+                ApprovalRequest(
+                    id=invalid_id,
+                    tool_name="test_tool",
+                    arguments={},
+                )
+
+    def test_tool_name_must_not_be_blank(self) -> None:
+        """Empty or whitespace-only tool names are rejected."""
+        for tool_name in ("", "   "):
+            with pytest.raises(ValidationError):
+                ApprovalRequest(tool_name=tool_name, arguments={})
+
+    @pytest.mark.parametrize(
+        "bad_arguments",
+        [
+            "not-a-mapping",
+            ["not", "a", "mapping"],
+            {1: "value"},
+            {"nested": {1: "value"}},
+            {"nested": {"items": {"a", "b"}}},
+            {"nested": {"when": datetime(2026, 1, 1)}},
+            {"nested": {"value": float("nan")}},
+            {"nested": {"value": float("inf")}},
+        ],
+    )
+    def test_invalid_arguments_rejected(self, bad_arguments: Any) -> None:
+        """Arguments must be mappings containing only JSON-compatible values."""
+        with pytest.raises(ValidationError):
+            ApprovalRequest(tool_name="test_tool", arguments=bad_arguments)
+        with pytest.raises(ValueError):
+            _deep_freeze_arguments(bad_arguments)
+
+    def test_frozen_arguments_can_be_copied_to_new_request(self) -> None:
+        """Existing frozen arguments can be reused and are re-frozen independently."""
+        original = ApprovalRequest(
+            tool_name="test_tool",
+            arguments={"nested": {"items": [1, 2]}},
+        )
+        copied = ApprovalRequest(tool_name="test_tool", arguments=original.arguments)
+
+        assert copied.arguments == original.arguments
+        assert copied.arguments is not original.arguments
+        nested: Any = copied.arguments["nested"]
+        assert isinstance(nested, MappingProxyType)
+        assert isinstance(nested["items"], tuple)
+
+    def test_tuple_arguments_are_recursively_frozen(self) -> None:
+        """Tuples are traversed so nested mutable containers are frozen too."""
+        source_nested: dict[str, Any] = {"items": [1, 2]}
+        request = ApprovalRequest(
+            tool_name="test_tool",
+            arguments={"data": (source_nested,)},
+        )
+        source_nested["items"].append(3)
+
+        data: Any = request.arguments["data"]
+        assert isinstance(data, tuple)
+        nested: Any = data[0]
+        assert isinstance(nested, MappingProxyType)
+        assert isinstance(nested["items"], tuple)
+        assert list(nested["items"]) == [1, 2]
+
+    def test_updated_at_cannot_predate_created_at(self) -> None:
+        """updated_at must be greater than or equal to created_at."""
+        created = datetime(2026, 1, 1, 12, 0, 0)
+        request = ApprovalRequest(
+            tool_name="test_tool",
+            arguments={},
+            created_at=created,
+            updated_at=created,
+        )
+        assert request.updated_at == created
+
+        with pytest.raises(ValidationError):
+            ApprovalRequest(
+                tool_name="test_tool",
+                arguments={},
+                created_at=created,
+                updated_at=created - timedelta(seconds=1),
+            )
+        with pytest.raises(ValidationError):
+            request.updated_at = created - timedelta(seconds=1)
+        assert request.updated_at == created
+
+    def test_expires_at_must_be_after_created_at(self) -> None:
+        """expires_at must be strictly later than created_at."""
+        created = datetime(2026, 1, 1, 12, 0, 0)
+        for expires_at in (created, created - timedelta(seconds=1)):
+            with pytest.raises(ValidationError):
+                ApprovalRequest(
+                    tool_name="test_tool",
+                    arguments={},
+                    created_at=created,
+                    updated_at=created,
+                    expires_at=expires_at,
+                )
+
+        expires_at = created + timedelta(seconds=1)
+        request = ApprovalRequest(
+            tool_name="test_tool",
+            arguments={},
+            created_at=created,
+            updated_at=created,
+            expires_at=expires_at,
+        )
+        assert request.expires_at == expires_at
+
+    def test_timezone_aware_timestamps_are_compared_consistently(self) -> None:
+        """Timezone-aware timestamps compare correctly against each other."""
+        created = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
+        request = ApprovalRequest(
+            tool_name="test_tool",
+            arguments={},
+            created_at=created,
+            updated_at=created + timedelta(minutes=5),
+            expires_at=created + timedelta(hours=1),
+        )
+        assert request.created_at == created
+
+        with pytest.raises(ValidationError):
+            ApprovalRequest(
+                tool_name="test_tool",
+                arguments={},
+                created_at=created,
+                updated_at=created,
+                expires_at=created,
+            )
+
+    def test_executed_at_cannot_predate_created_at(self) -> None:
+        """executed_at must not be earlier than created_at."""
+        created = datetime(2026, 1, 1, 12, 0, 0)
+        with pytest.raises(ValidationError):
+            ApprovalRequest(
+                tool_name="test_tool",
+                arguments={},
+                status=ApprovalStatus.EXECUTING,
+                created_at=created,
+                updated_at=created,
+                executed_at=created - timedelta(seconds=1),
+            )
+
+    @pytest.mark.parametrize(
+        "status",
+        [
+            ApprovalStatus.PENDING,
+            ApprovalStatus.APPROVED,
+            ApprovalStatus.REJECTED,
+            ApprovalStatus.EXPIRED,
+        ],
+    )
+    def test_pre_execution_statuses_reject_execution_metadata(self, status: ApprovalStatus) -> None:
+        """States before execution cannot carry execution metadata."""
+        created = datetime(2026, 1, 1, 12, 0, 0)
+        metadata_cases: list[dict[str, Any]] = [
+            {"execution_result": {"ok": True}},
+            {"execution_error": "failed"},
+            {"executed_at": created},
+            {"reconciliation_notes": "note"},
+        ]
+        for metadata in metadata_cases:
+            with pytest.raises(ValidationError):
+                ApprovalRequest(
+                    tool_name="test_tool",
+                    arguments={},
+                    status=status,
+                    created_at=created,
+                    updated_at=created,
+                    **metadata,
+                )
+
+    def test_executing_allows_executed_at_but_no_outcome_metadata(self) -> None:
+        """EXECUTING may record started timestamp but no outcome yet."""
+        created = datetime(2026, 1, 1, 12, 0, 0)
+        executed_at = created + timedelta(seconds=1)
+        request = ApprovalRequest(
+            tool_name="test_tool",
+            arguments={},
+            status=ApprovalStatus.EXECUTING,
+            created_at=created,
+            updated_at=created,
+            executed_at=executed_at,
+        )
+        assert request.executed_at == executed_at
+
+        with pytest.raises(ValidationError):
+            ApprovalRequest(
+                tool_name="test_tool",
+                arguments={},
+                status=ApprovalStatus.EXECUTING,
+                created_at=created,
+                updated_at=created,
+                execution_result={"ok": True},
+            )
+
+    def test_completed_requires_executed_at_and_rejects_error_or_notes(self) -> None:
+        """COMPLETED requires executed_at and only allows result metadata."""
+        created = datetime(2026, 1, 1, 12, 0, 0)
+        completed_at = created + timedelta(seconds=5)
+        with pytest.raises(ValidationError):
+            ApprovalRequest(
+                tool_name="test_tool",
+                arguments={},
+                status=ApprovalStatus.COMPLETED,
+                created_at=created,
+                updated_at=completed_at,
+            )
+        with pytest.raises(ValidationError):
+            ApprovalRequest(
+                tool_name="test_tool",
+                arguments={},
+                status=ApprovalStatus.COMPLETED,
+                created_at=created,
+                updated_at=completed_at,
+                executed_at=completed_at,
+                execution_error="oops",
+            )
+        with pytest.raises(ValidationError):
+            ApprovalRequest(
+                tool_name="test_tool",
+                arguments={},
+                status=ApprovalStatus.COMPLETED,
+                created_at=created,
+                updated_at=completed_at,
+                executed_at=completed_at,
+                reconciliation_notes="note",
+            )
+
+        request = ApprovalRequest(
+            tool_name="test_tool",
+            arguments={},
+            status=ApprovalStatus.COMPLETED,
+            created_at=created,
+            updated_at=completed_at,
+            executed_at=completed_at,
+            execution_result={"ok": True},
+        )
+        assert request.execution_result == {"ok": True}
+
+    def test_failed_requires_error_and_allows_no_result(self) -> None:
+        """FAILED requires a non-blank execution_error and no result."""
+        created = datetime(2026, 1, 1, 12, 0, 0)
+        failed_at = created + timedelta(seconds=5)
+        with pytest.raises(ValidationError):
+            ApprovalRequest(
+                tool_name="test_tool",
+                arguments={},
+                status=ApprovalStatus.FAILED,
+                created_at=created,
+                updated_at=failed_at,
+                executed_at=failed_at,
+            )
+        with pytest.raises(ValidationError):
+            ApprovalRequest(
+                tool_name="test_tool",
+                arguments={},
+                status=ApprovalStatus.FAILED,
+                created_at=created,
+                updated_at=failed_at,
+                executed_at=failed_at,
+                execution_error="  ",
+            )
+        with pytest.raises(ValidationError):
+            ApprovalRequest(
+                tool_name="test_tool",
+                arguments={},
+                status=ApprovalStatus.FAILED,
+                created_at=created,
+                updated_at=failed_at,
+                executed_at=failed_at,
+                execution_error="boom",
+                execution_result={"partial": True},
+            )
+
+        request = ApprovalRequest(
+            tool_name="test_tool",
+            arguments={},
+            status=ApprovalStatus.FAILED,
+            created_at=created,
+            updated_at=failed_at,
+            executed_at=failed_at,
+            execution_error="boom",
+        )
+        assert request.execution_error == "boom"
+
+    def test_requires_reconciliation_allows_notes_and_requires_executed_at(self) -> None:
+        """REQUIRES_RECONCILIATION requires executed_at and permits notes/error."""
+        created = datetime(2026, 1, 1, 12, 0, 0)
+        executed_at = created + timedelta(seconds=5)
+        with pytest.raises(ValidationError):
+            ApprovalRequest(
+                tool_name="test_tool",
+                arguments={},
+                status=ApprovalStatus.REQUIRES_RECONCILIATION,
+                created_at=created,
+                updated_at=executed_at,
+            )
+
+        request = ApprovalRequest(
+            tool_name="test_tool",
+            arguments={},
+            status=ApprovalStatus.REQUIRES_RECONCILIATION,
+            created_at=created,
+            updated_at=executed_at,
+            executed_at=executed_at,
+            execution_error="timeout",
+            reconciliation_notes="Verify whether the side effect occurred",
+        )
+        assert request.execution_error == "timeout"
+        assert request.reconciliation_notes == "Verify whether the side effect occurred"
 
 
 class TestApprovalResult:
@@ -261,6 +609,90 @@ class TestApprovalResult:
         assert result.executed_at == executed
 
 
+class TestApprovalResultValidation:
+    """Tests for ApprovalResult validation invariants."""
+
+    def test_completed_requires_executed_at(self) -> None:
+        """COMPLETED results require executed_at and allow result data."""
+        executed = datetime(2026, 1, 1, 12, 0, 0)
+        with pytest.raises(ValidationError):
+            ApprovalResult(status=ExecutionStatus.COMPLETED)
+
+        result = ApprovalResult(
+            status=ExecutionStatus.COMPLETED,
+            executed_at=executed,
+            execution_result={"ok": True},
+        )
+        assert result.executed_at == executed
+        assert result.execution_result == {"ok": True}
+
+    def test_failed_requires_execution_error(self) -> None:
+        """FAILED results require a non-empty execution_error."""
+        executed = datetime(2026, 1, 1, 12, 0, 0)
+        with pytest.raises(ValidationError):
+            ApprovalResult(status=ExecutionStatus.FAILED, executed_at=executed)
+        with pytest.raises(ValidationError):
+            ApprovalResult(
+                status=ExecutionStatus.FAILED,
+                executed_at=executed,
+                execution_error="  ",
+            )
+
+        result = ApprovalResult(
+            status=ExecutionStatus.FAILED,
+            executed_at=executed,
+            execution_error="boom",
+        )
+        assert result.execution_error == "boom"
+
+    def test_requires_reconciliation_accepts_notes(self) -> None:
+        """REQUIRES_RECONCILIATION permits reconciliation notes."""
+        executed = datetime(2026, 1, 1, 12, 0, 0)
+        result = ApprovalResult(
+            status=ExecutionStatus.REQUIRES_RECONCILIATION,
+            executed_at=executed,
+            reconciliation_notes="Verify side effect",
+        )
+        assert result.reconciliation_notes == "Verify side effect"
+
+    @pytest.mark.parametrize(
+        "status",
+        [
+            ExecutionStatus.PENDING,
+            ExecutionStatus.REJECTED,
+            ExecutionStatus.EXPIRED,
+        ],
+    )
+    def test_pre_execution_statuses_reject_execution_metadata(
+        self, status: ExecutionStatus
+    ) -> None:
+        """Statuses before execution cannot carry execution metadata."""
+        executed = datetime(2026, 1, 1, 12, 0, 0)
+        metadata_cases: list[dict[str, Any]] = [
+            {"execution_result": {"ok": True}},
+            {"execution_error": "failed"},
+            {"executed_at": executed},
+            {"reconciliation_notes": "note"},
+        ]
+        for metadata in metadata_cases:
+            with pytest.raises(ValidationError):
+                ApprovalResult(status=status, **metadata)
+
+    def test_executing_allows_only_executed_at(self) -> None:
+        """EXECUTING results may record executed_at but no outcome metadata."""
+        executed = datetime(2026, 1, 1, 12, 0, 0)
+        result = ApprovalResult(status=ExecutionStatus.EXECUTING, executed_at=executed)
+        assert result.executed_at == executed
+
+        for metadata in (
+            {"execution_result": {"ok": True}},
+            {"execution_error": "failed"},
+            {"reconciliation_notes": "note"},
+        ):
+            with pytest.raises(ValidationError):
+                ApprovalResult(status=ExecutionStatus.EXECUTING, **metadata)
+
+
 class TestAuditEvent:
     """Tests for AuditEvent model."""
 
@@ -286,6 +718,132 @@ class TestAuditEvent:
             event_type="created",
         )
         assert event.details is None
+        assert (
+            AuditEvent(
+                approval_request_id="req_123",
+                event_type="created",
+                details=None,
+            ).details
+            is None
+        )
+
+
+class TestAuditEventValidation:
+    """Tests for AuditEvent validation and sanitization."""
+
+    def test_id_must_be_16_char_lowercase_hex(self) -> None:
+        """Audit event IDs use the same 16-character lowercase hex format."""
+        event = AuditEvent(
+            id="fedcba9876543210",
+            approval_request_id="req_123",
+            event_type="created",
+        )
+        assert event.id == "fedcba9876543210"
+
+        for invalid_id in ("", "abc", "0123456789ABCDEF", "custom_id_12345"):
+            with pytest.raises(ValidationError):
+                AuditEvent(
+                    id=invalid_id,
+                    approval_request_id="req_123",
+                    event_type="created",
+                )
+
+    def test_approval_request_id_must_not_be_blank(self) -> None:
+        """Audit events must reference a non-blank approval request ID."""
+        for request_id in ("", "   "):
+            with pytest.raises(ValidationError):
+                AuditEvent(approval_request_id=request_id, event_type="created")
+
+    def test_all_documented_event_types_are_accepted(self) -> None:
+        """Every documented lifecycle event type is valid."""
+        event_types = (
+            "created",
+            "approved",
+            "rejected",
+            "expired",
+            "execution_claimed",
+            "completed",
+            "failed",
+            "reconciliation_required",
+        )
+        for event_type in event_types:
+            event = AuditEvent(
+                approval_request_id="req_123",
+                event_type=event_type,
+            )
+            assert event.event_type == event_type
+
+    @pytest.mark.parametrize(
+        "invalid_event_type",
+        ["", "unknown", "APPROVED", "executing"],
+    )
+    def test_unknown_event_types_are_rejected(self, invalid_event_type: str) -> None:
+        """Unknown or miscased event types are rejected."""
+        with pytest.raises(ValidationError):
+            AuditEvent(
+                approval_request_id="req_123",
+                event_type=invalid_event_type,
+            )
+
+    def test_sensitive_details_are_redacted_recursively(self) -> None:
+        """Sensitive keys in nested audit details are replaced with a redaction marker."""
+        event = AuditEvent(
+            approval_request_id="req_123",
+            event_type="approved",
+            details={
+                "user": "alice",
+                "arguments": {"path": "/secret"},
+                "nested": {
+                    "password": "hunter2-password",
+                    "api-key": "api-key-secret",
+                    "items": [
+                        {"access_token": "access-token-value"},
+                        {"note": "ok"},
+                    ],
+                },
+                "tuple_data": ("visible", {"secret": "hidden-secret"}),
+            },
+        )
+
+        assert event.details == {
+            "user": "alice",
+            "arguments": "[REDACTED]",
+            "nested": {
+                "password": "[REDACTED]",
+                "api-key": "[REDACTED]",
+                "items": [
+                    {"access_token": "[REDACTED]"},
+                    {"note": "ok"},
+                ],
+            },
+            "tuple_data": ("visible", {"secret": "[REDACTED]"}),
+        }
+
+    def test_sanitized_details_are_independent_and_not_serialized(self) -> None:
+        """Sanitized details are copied and sensitive values never serialize."""
+        source_details: dict[str, Any] = {
+            "user": "alice",
+            "arguments": {"path": "/secret-path-value"},
+            "nested": {"password": "hunter2-password"},
+        }
+        event = AuditEvent(
+            approval_request_id="req_123",
+            event_type="approved",
+            details=source_details,
+        )
+
+        source_details["user"] = "mallory"
+        source_details["nested"]["password"] = "changed-password"
+
+        assert event.details == {
+            "user": "alice",
+            "arguments": "[REDACTED]",
+            "nested": {"password": "[REDACTED]"},
+        }
+        serialized = event.model_dump_json()
+        assert "/secret-path-value" not in serialized
+        assert "hunter2-password" not in serialized
+        assert "changed-password" not in serialized
 
 
 class TestStateMachine:
@@ -378,6 +936,57 @@ class TestStateMachine:
             ApprovalStatus.EXECUTING,
         ]:
             assert is_terminal(status) is False
+
+    def test_ensure_valid_transition_covers_all_ordered_pairs(self) -> None:
+        """Allowed pairs pass silently; disallowed pairs raise the domain exception."""
+        for from_status in ApprovalStatus:
+            for to_status in ApprovalStatus:
+                if validate_transition(from_status, to_status):
+                    ensure_valid_transition(from_status, to_status)
+                else:
+                    with pytest.raises(InvalidStateTransitionError):
+                        ensure_valid_transition(from_status, to_status)
+
+    def test_invalid_transition_error_contains_statuses(self) -> None:
+        """InvalidStateTransitionError exposes from/to statuses and message details."""
+        with pytest.raises(InvalidStateTransitionError) as exc_info:
+            ensure_valid_transition(ApprovalStatus.PENDING, ApprovalStatus.EXECUTING)
+
+        error = exc_info.value
+        assert error.from_status == "pending"
+        assert error.to_status == "executing"
+        assert "pending" in str(error)
+        assert "executing" in str(error)
+
+    def test_lifecycle_and_execution_statuses_are_separate(self) -> None:
+        """Approval lifecycle and execution status enums remain distinct concepts."""
+        assert ApprovalStatus is not ExecutionStatus
+        assert not issubclass(ApprovalStatus, ExecutionStatus)
+        assert not issubclass(ExecutionStatus, ApprovalStatus)
+        assert {s.value for s in ApprovalStatus} != {s.value for s in ExecutionStatus}
+        assert "approved" not in {s.value for s in ExecutionStatus}
+
+        result = ApprovalResult(status=ExecutionStatus.PENDING)
+        assert result.status == ExecutionStatus.PENDING
+        with pytest.raises(ValidationError):
+            ApprovalResult(status=ApprovalStatus.APPROVED)  # type: ignore[arg-type]
+
+    def test_transition_validation_is_pure(self) -> None:
+        """Domain validation does not mutate requests or produce execution metadata."""
+        request = ApprovalRequest(
+            tool_name="create_note",
+            arguments={"title": "Test"},
+        )
+
+        assert validate_transition(ApprovalStatus.PENDING, ApprovalStatus.APPROVED) is True
+        ensure_valid_transition(ApprovalStatus.PENDING, ApprovalStatus.APPROVED)
+        with pytest.raises(InvalidStateTransitionError):
+            ensure_valid_transition(ApprovalStatus.PENDING, ApprovalStatus.COMPLETED)
+
+        assert request.status == ApprovalStatus.PENDING
+        assert request.execution_result is None
+        assert request.execution_error is None
+        assert request.executed_at is None
 
 
 class TestApprovalRequestSerialization:
@@ -504,6 +1113,7 @@ class TestApprovalRequestSerialization:
         original_args: dict[str, Any] = {
             "string": "value",
             "number": 42,
+            "float": 3.5,
             "bool": True,
             "null": None,
             "nested": {"inner": "data"},
@@ -513,12 +1123,14 @@ class TestApprovalRequestSerialization:
         expected = {
             "string": "value",
             "number": 42,
+            "float": 3.5,
             "bool": True,
             "null": None,
             "nested": {"inner": "data"},
             "list": [1, 2, 3],
             "deep": {"level1": {"level2": [{"item": "value"}]}},
         }
+        assert dict(_deep_freeze_arguments(None)) == {}
 
         frozen = _deep_freeze_arguments(original_args)
 
