@@ -70,7 +70,11 @@ class ConversationRepository(BaseRepository):
         """Create a new conversation owned by ``owner_id``."""
         now = utc_now()
         now_text = serialize_timestamp(now)
-        cid = conversation_id or Conversation(conversation_id="", owner_id=owner_id).conversation_id
+        cid = (
+            conversation_id
+            if conversation_id is not None
+            else Conversation(owner_id=owner_id).conversation_id
+        )
 
         async with self._database.transaction(immediate=True) as connection:
             try:

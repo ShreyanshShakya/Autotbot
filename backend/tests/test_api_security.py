@@ -221,6 +221,8 @@ class TestOpenAPIContract:
         assert set(paths) == {
             "/api/v1/auth/me",
             "/api/v1/auth/token",
+            "/api/v1/chat",
+            "/api/v1/chat/{conversation_id}",
             "/api/v1/health",
             "/api/v1/approvals",
             "/api/v1/approvals/pending",

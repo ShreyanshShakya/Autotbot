@@ -81,6 +81,7 @@ class AgentOrchestrator:
         self,
         user_message: str,
         conversation_history: list[dict[str, Any]] | None = None,
+        owner_id: str | None = None,
     ) -> AgentResult:
         """Execute an agent task from a natural language instruction.
 
@@ -234,8 +235,8 @@ class AgentOrchestrator:
                             approval = await self._approval_service.create(
                                 processed.tool_name,
                                 processed.arguments,
-                                owner_id="system",
-                                actor="system",
+                                owner_id=owner_id or "__legacy_unassigned__",
+                                actor=owner_id or "__legacy_unassigned__",
                             )
                             approval_id = approval.id
                         else:
