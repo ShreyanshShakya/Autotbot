@@ -92,7 +92,8 @@ Autobot follows a modular, layered architecture that separates concerns between 
 
 ### `app/core/exceptions.py` — Exception Hierarchy
 - `AutobotError` base class with structured details
-- Domain-specific exceptions: `ConfigurationError`, `ToolError`, `AgentError`, `LLMError`, `ValidationError`, `ApprovalRequiredError`
+- Domain-specific exceptions: `ConfigurationError`, `ToolError` (with narrow `ConfirmedNoSideEffectError` subclass for guaranteed no-side-effect failures), `AgentError`, `LLMError`, `ValidationError`, `ApprovalError`
+- Approval exceptions: `ConflictError`, `ApprovalExpiredError`, `ToolPolicyError`, `InvalidStateTransitionError`, `ApprovalNotFoundError`, `ExecutionError`, `ReconciliationRequiredError`
 - Tool-specific exceptions: `ToolNotFoundError`, `ToolRegistrationError`
 
 ### `app/api/routes/health.py` — Health Endpoint
@@ -119,13 +120,14 @@ Autobot follows a modular, layered architecture that separates concerns between 
 - `ToolSchema` / `ToolArgumentSchema` — Structured tool definitions
 - `ToolPermission` — READ/WRITE/ADMIN classification
 - `ToolApproval` — NONE/HUMAN/AUTO approval requirements
-- `ToolResult` — Standardized execution results
+- `ToolResult` — Standardized execution results; failed results are ambiguous unless `confirmed_no_side_effect=True`
 - `to_llm_function()` — OpenAI function calling format conversion
 
 ### `app/tools/registry.py` — Tool Registry
 - `ToolRegistry` — Centralized tool management
 - Registration with duplicate prevention
 - Lookup by name with meaningful errors
+- Monotonic `generation` plus `is_unchanged(name, tool, generation)` for mutation detection
 - Schema and LLM function generation
 - Global registry singleton with test override
 
@@ -136,11 +138,12 @@ Autobot follows a modular, layered architecture that separates concerns between 
 - Used for testing and demonstration of agent orchestration
 
 ### `app/approval/` — Approval Engine (M1.2A–M1.2C)
-- `models.py` — Approval request/status models, state machine, audit event model (M1.2A)
-- `repositories/` — SQLite approval, audit, and execution persistence (M1.2B)
-- `service.py` — `ApprovalService` validation, lifecycle, listing, and expiry (M1.2C)
-- `execution.py` — `ExecutionCoordinator` revalidation, atomic claim, execution, outcomes (M1.2C)
+- `models.py` — Approval request/status models, state machine including `APPROVED -> EXPIRED`, audit event model (M1.2A)
+- `repositories/` — SQLite approval, audit, and execution persistence, including atomic due expiry with same-transaction audit (M1.2B)
+- `service.py` — `ApprovalService` validation, lifecycle, listing, and expiry; optional `get_by_id()` returns `None` while operations requiring an existing request raise `ApprovalNotFoundError` (M1.2C)
+- `execution.py` — `ExecutionCoordinator` revalidation, persisted expiry, registry-snapshot checks, atomic claim, execution, confirmed/ambiguous outcomes (M1.2C)
 - **Status: ✅ Application service and execution coordination implemented (M1.2C); HTTP/orchestrator integration planned (M1.2D)**
+- M1.2D HTTP adapters should map `ApprovalNotFoundError` to HTTP 404 without changing the optional `get_by_id()` lookup contract.
 - See [`docs/approval-engine.md`](approval-engine.md) for lifecycle, transaction boundaries, failure/reconciliation semantics, and limitations.
 
 ## Agent Execution Flow (M1.1 Implemented)
@@ -225,7 +228,8 @@ The `ToolRegistry` is the central authority for tool management:
 | **Discovery** | `list_tools()` → sorted names, `has_tool(name)` → bool |
 | **Schema Access** | `get_schema(name)` → `ToolSchema`, `get_all_schemas()` → list |
 | **LLM Integration** | `get_llm_functions()` → OpenAI function calling format |
-| **Lifecycle** | `unregister(name)`, `clear()` for testing |
+| **Lifecycle** | `unregister(name)`, `clear()` for testing; each successful mutation increments `generation` |
+| **Mutation Detection** | `generation` property and `is_unchanged(name, tool, generation)` guard against removal/replacement between validation and use |
 | **Global Access** | `get_registry()` singleton, `set_registry()` for test injection |
 
 **Security Guarantees:**
@@ -233,6 +237,7 @@ The `ToolRegistry` is the central authority for tool management:
 - All tools must inherit `BaseTool` with explicit schemas
 - Permissions and approval requirements declared at registration
 - No dynamic code evaluation or `eval()`/`exec()`
+- Approval execution rechecks registry generation/identity and tool metadata/schema after claim before invocation; no database transaction is held during tool access or execution
 
 ## Security Boundaries
 
