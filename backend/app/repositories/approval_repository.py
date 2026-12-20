@@ -18,6 +18,7 @@ from app.approval.models import (
     ensure_valid_transition,
 )
 from app.core.exceptions import (
+    ApprovalExpiredError,
     ApprovalNotFoundError,
     ConflictError,
 )
@@ -143,6 +144,7 @@ class ApprovalRepository(BaseRepository):
         approval_request: ApprovalRequest,
         *,
         actor: str | None = None,
+        details: Mapping[str, Any] | None = None,
     ) -> ApprovalRequest:
         """Insert a new approval request and its creation audit event atomically."""
         canonical = _canonicalize_request(approval_request)
@@ -196,7 +198,7 @@ class ApprovalRepository(BaseRepository):
                 AuditEvent(
                     approval_request_id=canonical.id,
                     event_type="created",
-                    details={"tool_name": canonical.tool_name},
+                    details=_normalized_details({"tool_name": canonical.tool_name}, details),
                     created_at=canonical.created_at,
                 ),
                 actor=actor,
@@ -302,7 +304,7 @@ class ApprovalRepository(BaseRepository):
             current = row_to_approval_request(row)
             if current.status != ApprovalStatus.PENDING:
                 if current.status == ApprovalStatus.EXPIRED:
-                    raise ConflictError(
+                    raise ApprovalExpiredError(
                         "Approval request is already expired",
                         approval_id,
                         current.status.value,
@@ -443,7 +445,7 @@ class ApprovalRepository(BaseRepository):
             if current.status != source:
                 ensure_valid_transition(current.status, target)
             if current.expires_at is not None and current.expires_at <= timestamp:
-                raise ConflictError(
+                raise ApprovalExpiredError(
                     "Approval request has expired",
                     approval_id,
                     current.status.value,

@@ -103,6 +103,26 @@ class ConflictError(ApprovalError):
         self.current_status = current_status
 
 
+class ApprovalExpiredError(ConflictError):
+    """Raised when an approval request has passed its expiry timestamp."""
+
+
+class ToolPolicyError(ApprovalError):
+    """Raised when tool metadata or permissions conflict with approval policy."""
+
+    def __init__(
+        self,
+        message: str,
+        tool_name: str,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        merged_details: dict[str, Any] = {"tool_name": tool_name}
+        if details is not None:
+            merged_details.update(details)
+        super().__init__(message, merged_details)
+        self.tool_name = tool_name
+
+
 class InvalidStateTransitionError(ApprovalError):
     """Raised when an invalid state transition is attempted."""
 
