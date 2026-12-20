@@ -1502,7 +1502,7 @@ class TestRevalidation:
         if replacement_tool is not None:
             assert replacement_tool.invocations == 0
 
-    @pytest.mark.parametrize("mutation", ["permission", "schema", "schema_permission"])
+    @pytest.mark.parametrize("mutation", ["permission", "schema", "schema_permission", "policy"])
     async def test_tool_definition_changes_during_claim_never_invoke_tool(
         self,
         database: Database,
@@ -1519,8 +1519,11 @@ class TestRevalidation:
                 harness.tool._permission = ToolPermission.ADMIN
             elif mutation == "schema":
                 harness.tool.schema_arguments["title"].type = "integer"
-            else:
+            elif mutation == "schema_permission":
                 harness.tool._schema_permission = ToolPermission.READ
+            else:
+                harness.tool._permission = ToolPermission.READ
+                harness.tool._approval = ToolApproval.NONE
             return claimed
 
         monkeypatch.setattr(harness.executions, "claim", mutate_after_claim)
@@ -1680,6 +1683,100 @@ class TestConcurrency:
             "completed",
         ]
         assert sum(event.event_type == "execution_claimed" for event in events) == 1
+
+    async def test_concurrent_due_approved_execution_persists_single_expiry(
+        self,
+        database: Database,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        harness = _harness(database)
+        expiry = BASE_TIME + timedelta(minutes=10)
+        approved = await _approved(harness, expires_at=expiry)
+        original_expire = harness.approvals.expire
+        release = asyncio.Event()
+        calls = 0
+
+        async def coordinated_expire(*args: Any, **kwargs: Any) -> ApprovalRequest:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                release.set()
+            await release.wait()
+            return await original_expire(*args, **kwargs)
+
+        monkeypatch.setattr(harness.approvals, "expire", coordinated_expire)
+        results = await asyncio.gather(
+            harness.coordinator.execute(
+                approved.id,
+                actor="worker-1",
+                now=expiry,
+                details={"api_key": "expiry-secret"},
+            ),
+            harness.coordinator.execute(approved.id, actor="worker-2", now=expiry),
+            return_exceptions=True,
+        )
+
+        assert calls == 2
+        assert all(isinstance(result, ApprovalExpiredError) for result in results)
+        assert all(
+            "has expired" in str(result)
+            for result in results
+            if isinstance(result, ApprovalExpiredError)
+        )
+        assert all(
+            result.current_status == ApprovalStatus.EXPIRED.value
+            for result in results
+            if isinstance(result, ApprovalExpiredError)
+        )
+        assert harness.tool.invocations == 0
+        loaded = await harness.approvals.get_by_id(approved.id)
+        assert loaded is not None and loaded.status == ApprovalStatus.EXPIRED
+        assert await harness.executions.get_execution(approved.id) is None
+        events = await harness.audits.get_events_by_approval_id(approved.id)
+        assert [event.event_type for event in events] == ["created", "approved", "expired"]
+        assert events[-1].previous_status == ApprovalStatus.APPROVED
+        assert events[-1].new_status == ApprovalStatus.EXPIRED
+        assert "expiry-secret" not in str(events[-1].details)
+
+    async def test_concurrent_due_pending_execution_persists_single_expiry(
+        self,
+        database: Database,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        harness = _harness(database)
+        expiry = BASE_TIME + timedelta(minutes=10)
+        created = await harness.service.create(
+            "write_note",
+            {"title": "Plan"},
+            now=BASE_TIME,
+            expires_at=expiry,
+        )
+        original_expire = harness.approvals.expire
+        release = asyncio.Event()
+        calls = 0
+
+        async def coordinated_expire(*args: Any, **kwargs: Any) -> ApprovalRequest:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                release.set()
+            await release.wait()
+            return await original_expire(*args, **kwargs)
+
+        monkeypatch.setattr(harness.approvals, "expire", coordinated_expire)
+        results = await asyncio.gather(
+            harness.coordinator.execute(created.id, now=expiry),
+            harness.coordinator.execute(created.id, now=expiry),
+            return_exceptions=True,
+        )
+
+        assert calls == 2
+        assert all(isinstance(result, ApprovalExpiredError) for result in results)
+        assert harness.tool.invocations == 0
+        loaded = await harness.approvals.get_by_id(created.id)
+        assert loaded is not None and loaded.status == ApprovalStatus.EXPIRED
+        events = await harness.audits.get_events_by_approval_id(created.id)
+        assert [event.event_type for event in events] == ["created", "expired"]
 
 
 class TestRestartBehavior:
