@@ -1,9 +1,11 @@
 """Pytest configuration and fixtures."""
 
 from collections.abc import AsyncGenerator, Generator
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
@@ -33,24 +35,57 @@ def reset_global_registry() -> Generator[None, None, None]:
 
 
 @pytest.fixture
-def client() -> Generator[TestClient, None, None]:
-    """Create a test client for the FastAPI app."""
+def client(tmp_path: Path) -> Generator[TestClient, None, None]:
+    """Create a test client for the FastAPI app with an isolated database."""
+    from app.core.config import Settings
     from app.main import create_app
 
-    app = create_app()
-    with TestClient(app) as test_client:
+    settings = Settings(database_path=str(tmp_path / "client.db"))
+    app = create_app(settings=settings)
+    with TestClient(app, raise_server_exceptions=False) as test_client:
         yield test_client
 
 
 @pytest.fixture
-async def async_client() -> AsyncGenerator[AsyncClient, None]:
-    """Create an async test client for the FastAPI app."""
+async def async_client(tmp_path: Path) -> AsyncGenerator[AsyncClient, None]:
+    """Create an async test client with an isolated database and active lifespan."""
+    from app.core.config import Settings
     from app.main import create_app
 
-    app = create_app()
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac
+    settings = Settings(database_path=str(tmp_path / "async-client.db"))
+    app = create_app(settings=settings)
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app, raise_app_exceptions=False)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            yield ac
+
+
+@pytest.fixture
+def approval_app(tmp_path: Path) -> FastAPI:
+    """Create an approval API app backed by an isolated SQLite database."""
+    from app.core.config import Settings
+    from app.main import create_app
+
+    settings = Settings(database_path=str(tmp_path / "approval-api.db"))
+    return create_app(settings=settings)
+
+
+@pytest.fixture
+def approval_client(approval_app: FastAPI) -> Generator[TestClient, None, None]:
+    """Create a TestClient whose lifespan initializes the approval API app."""
+    with TestClient(approval_app, raise_server_exceptions=False) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+async def approval_async_client(
+    approval_app: FastAPI,
+) -> AsyncGenerator[AsyncClient, None]:
+    """Create an AsyncClient sharing the approval app under its active lifespan."""
+    async with approval_app.router.lifespan_context(approval_app):
+        transport = ASGITransport(app=approval_app, raise_app_exceptions=False)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            yield ac
 
 
 @pytest.fixture
