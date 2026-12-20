@@ -45,6 +45,12 @@ class Settings(BaseSettings):
         default=0.2, ge=0.0, le=2.0, description="LLM temperature for agent responses"
     )
 
+    # Persistence Configuration
+    database_path: str = Field(default="data/autobot.db", description="SQLite database file path")
+    database_busy_timeout_ms: int = Field(
+        default=5000, ge=0, description="SQLite busy timeout in milliseconds"
+    )
+
     @property
     def is_development(self) -> bool:
         """Check if running in development environment."""

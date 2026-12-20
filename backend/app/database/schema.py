@@ -1,0 +1,260 @@
+"""Versioned SQLite schema initialization and migration."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import aiosqlite
+
+from app.database.connection import Database
+from app.database.exceptions import DatabaseError, DatabaseInitializationError
+from app.database.serialization import serialize_timestamp, utc_now
+from app.database.transaction import transaction
+
+SCHEMA_VERSION = 1
+
+_CREATE_MIGRATIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    applied_at TEXT NOT NULL
+)
+"""
+
+_APPROVAL_STATUSES = (
+    "'pending', 'approved', 'executing', 'completed', "
+    "'failed', 'rejected', 'expired', 'requires_reconciliation'"
+)
+_EXECUTION_STATUSES = (
+    "'pending', 'executing', 'completed', 'failed', "
+    "'rejected', 'expired', 'requires_reconciliation'"
+)
+_AUDIT_EVENT_TYPES = (
+    "'created', 'approved', 'rejected', 'expired', "
+    "'execution_claimed', 'completed', 'failed', 'reconciliation_required'"
+)
+
+_INITIAL_SCHEMA = (
+    f"""
+    CREATE TABLE IF NOT EXISTS approval_requests (
+        approval_id TEXT PRIMARY KEY,
+        tool_name TEXT NOT NULL,
+        arguments_json TEXT NOT NULL,
+        approval_status TEXT NOT NULL,
+        execution_status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        expires_at TEXT,
+        executed_at TEXT,
+        execution_result_json TEXT,
+        execution_error TEXT,
+        reconciliation_notes TEXT,
+        CHECK (length(approval_id) = 16 AND approval_id NOT GLOB '*[^0-9a-f]*'),
+        CHECK (length(trim(tool_name)) > 0),
+        CHECK (json_valid(arguments_json) AND json_type(arguments_json) = 'object'),
+        CHECK (approval_status IN ({_APPROVAL_STATUSES})),
+        CHECK (execution_status IN ({_EXECUTION_STATUSES})),
+        CHECK (
+            (approval_status IN ('pending', 'approved') AND execution_status = 'pending')
+            OR (approval_status = 'executing' AND execution_status = 'executing')
+            OR (approval_status = 'completed' AND execution_status = 'completed')
+            OR (approval_status = 'failed' AND execution_status = 'failed')
+            OR (approval_status = 'rejected' AND execution_status = 'rejected')
+            OR (approval_status = 'expired' AND execution_status = 'expired')
+            OR (
+                approval_status = 'requires_reconciliation'
+                AND execution_status = 'requires_reconciliation'
+            )
+        ),
+        CHECK (updated_at >= created_at),
+        CHECK (expires_at IS NULL OR expires_at > created_at),
+        CHECK (executed_at IS NULL OR executed_at >= created_at),
+        CHECK (
+            execution_result_json IS NULL
+            OR (json_valid(execution_result_json) AND approval_status = 'completed')
+        ),
+        CHECK (
+            execution_error IS NULL
+            OR (
+                length(trim(execution_error)) > 0
+                AND approval_status IN ('failed', 'requires_reconciliation')
+            )
+        ),
+        CHECK (approval_status != 'failed' OR execution_error IS NOT NULL),
+        CHECK (
+            reconciliation_notes IS NULL
+            OR approval_status = 'requires_reconciliation'
+        ),
+        CHECK (
+            executed_at IS NULL
+            OR approval_status IN ('executing', 'completed', 'failed', 'requires_reconciliation')
+        ),
+        CHECK (
+            approval_status NOT IN ('completed', 'failed', 'requires_reconciliation')
+            OR executed_at IS NOT NULL
+        )
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_approval_requests_status_created
+    ON approval_requests (approval_status, created_at, approval_id)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_approval_requests_pending_expiry
+    ON approval_requests (expires_at)
+    WHERE approval_status = 'pending' AND expires_at IS NOT NULL
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS execution_records (
+        approval_id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        completed_at TEXT,
+        result_json TEXT,
+        error TEXT,
+        reconciliation_notes TEXT,
+        FOREIGN KEY (approval_id)
+            REFERENCES approval_requests (approval_id) ON DELETE RESTRICT,
+        CHECK (status IN ('executing', 'completed', 'failed', 'requires_reconciliation')),
+        CHECK (completed_at IS NULL OR completed_at >= started_at),
+        CHECK (result_json IS NULL OR (json_valid(result_json) AND status = 'completed')),
+        CHECK (
+            error IS NULL
+            OR (length(trim(error)) > 0 AND status IN ('failed', 'requires_reconciliation'))
+        ),
+        CHECK (status != 'failed' OR error IS NOT NULL),
+        CHECK (reconciliation_notes IS NULL OR status = 'requires_reconciliation'),
+        CHECK (
+            (status = 'executing' AND completed_at IS NULL)
+            OR (status != 'executing' AND completed_at IS NOT NULL)
+        )
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_execution_records_status_started
+    ON execution_records (status, started_at)
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS audit_events (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id TEXT NOT NULL UNIQUE,
+        approval_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        actor TEXT,
+        previous_status TEXT,
+        new_status TEXT,
+        details_json TEXT,
+        FOREIGN KEY (approval_id)
+            REFERENCES approval_requests (approval_id) ON DELETE RESTRICT,
+        CHECK (length(event_id) = 16 AND event_id NOT GLOB '*[^0-9a-f]*'),
+        CHECK (event_type IN ({_AUDIT_EVENT_TYPES})),
+        CHECK (previous_status IS NULL OR previous_status IN ({_APPROVAL_STATUSES})),
+        CHECK (new_status IS NULL OR new_status IN ({_APPROVAL_STATUSES})),
+        CHECK (
+            details_json IS NULL
+            OR (json_valid(details_json) AND json_type(details_json) = 'object')
+        )
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_audit_events_approval_order
+    ON audit_events (approval_id, created_at, sequence)
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS trg_audit_events_no_update
+    BEFORE UPDATE ON audit_events
+    BEGIN
+        SELECT RAISE(ABORT, 'audit_events is append-only');
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS trg_audit_events_no_delete
+    BEFORE DELETE ON audit_events
+    BEGIN
+        SELECT RAISE(ABORT, 'audit_events is append-only');
+    END
+    """,
+)
+
+
+@dataclass(frozen=True)
+class Migration:
+    """A single versioned schema migration."""
+
+    version: int
+    name: str
+    statements: tuple[str, ...]
+
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(
+        version=SCHEMA_VERSION,
+        name="initial approval persistence schema",
+        statements=_INITIAL_SCHEMA,
+    ),
+)
+
+
+async def get_schema_version(database: Database) -> int:
+    """Return the highest applied schema migration version."""
+    async with database.connection() as connection:
+        try:
+            cursor = await connection.execute(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations"
+            )
+            row = await cursor.fetchone()
+        except Exception as exc:
+            raise DatabaseInitializationError("Failed to read schema version") from exc
+    return int(row[0]) if row is not None else 0
+
+
+async def initialize_schema(database: Database) -> None:
+    """Apply pending migrations idempotently without destructive recreation."""
+    async with database.connection() as connection:
+        try:
+            await connection.execute(_CREATE_MIGRATIONS_TABLE)
+        except Exception as exc:
+            raise DatabaseInitializationError("Failed to initialize schema metadata") from exc
+
+        try:
+            cursor = await connection.execute(
+                "SELECT version FROM schema_migrations ORDER BY version"
+            )
+            rows = await cursor.fetchall()
+        except Exception as exc:
+            raise DatabaseInitializationError("Failed to read applied schema migrations") from exc
+
+        applied = {int(row[0]) for row in rows}
+        known_versions = {migration.version for migration in MIGRATIONS}
+        unsupported = sorted(version for version in applied if version > max(known_versions))
+        if unsupported:
+            raise DatabaseInitializationError(
+                "Database schema is newer than this application supports"
+            )
+
+        for migration in sorted(MIGRATIONS, key=lambda item: item.version):
+            if migration.version in applied:
+                continue
+            await _apply_migration(connection, migration)
+
+
+async def _apply_migration(connection: aiosqlite.Connection, migration: Migration) -> None:
+    try:
+        async with transaction(connection, immediate=True):
+            for statement in migration.statements:
+                await connection.execute(statement)
+            await connection.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+                (
+                    migration.version,
+                    migration.name,
+                    serialize_timestamp(utc_now()),
+                ),
+            )
+    except DatabaseError:
+        raise
+    except Exception as exc:
+        raise DatabaseInitializationError(
+            f"Failed to apply schema migration {migration.version}"
+        ) from exc
