@@ -494,3 +494,118 @@ class TestLifecycleTransitions:
                         "2026-03-01T12:00:00.000000",
                     ),
                 )
+
+
+class TestRepositoryFailurePaths:
+    """Validation failures, corrupt rows, and sanitized database errors."""
+
+    async def test_repository_exposes_bound_database(self, database: Database) -> None:
+        repository = ApprovalRepository(database)
+        assert repository.database is database
+
+    async def test_mutated_request_is_revalidated_before_persisting(
+        self, database: Database
+    ) -> None:
+        repository = ApprovalRepository(database)
+        request = _make_request()
+        object.__setattr__(request, "tool_name", "   ")
+
+        with pytest.raises(SerializationError):
+            await repository.create(request)
+        assert await repository.get_by_id(request.id) is None
+
+    async def test_database_constraint_integrity_error_is_sanitized(
+        self, database: Database
+    ) -> None:
+        async with database.connection() as connection:
+            await connection.execute(
+                """
+                CREATE TRIGGER reject_approval_insert
+                BEFORE INSERT ON approval_requests
+                BEGIN
+                    SELECT RAISE(ABORT, 'simulated check constraint failure');
+                END
+                """
+            )
+        with pytest.raises(PersistenceError):
+            await ApprovalRepository(database).create(_make_request())
+
+    async def test_missing_table_errors_are_sanitized(self, database: Database) -> None:
+        async with database.connection() as connection:
+            await connection.execute(
+                "ALTER TABLE approval_requests RENAME TO approval_requests_archived"
+            )
+        repository = ApprovalRepository(database)
+        with pytest.raises(PersistenceError):
+            await repository.create(_make_request())
+        with pytest.raises(PersistenceError):
+            await repository.get_by_id("0123456789abcdef")
+        with pytest.raises(PersistenceError):
+            await repository.list_pending()
+
+    async def test_corrupt_arguments_and_validation_errors_are_rejected(
+        self, database: Database
+    ) -> None:
+        async with database.connection() as connection:
+            await connection.execute("PRAGMA ignore_check_constraints = ON")
+            await connection.execute(
+                """
+                INSERT INTO approval_requests (
+                    approval_id, tool_name, arguments_json, approval_status,
+                    execution_status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "aaaaaaaaaaaaaaaa",
+                    "tool",
+                    "[]",
+                    "pending",
+                    "pending",
+                    "2026-03-01T12:00:00.000000",
+                    "2026-03-01T12:00:00.000000",
+                ),
+            )
+            await connection.execute(
+                """
+                INSERT INTO approval_requests (
+                    approval_id, tool_name, arguments_json, approval_status,
+                    execution_status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "bbbbbbbbbbbbbbbb",
+                    "   ",
+                    "{}",
+                    "pending",
+                    "pending",
+                    "2026-03-01T12:00:00.000000",
+                    "2026-03-01T12:00:00.000000",
+                ),
+            )
+            await connection.execute("PRAGMA ignore_check_constraints = OFF")
+
+        repository = ApprovalRepository(database)
+        with pytest.raises(SerializationError):
+            await repository.get_by_id("aaaaaaaaaaaaaaaa")
+        with pytest.raises(PersistenceError):
+            await repository.get_by_id("bbbbbbbbbbbbbbbb")
+
+    async def test_initial_terminal_request_round_trips(self, database: Database) -> None:
+        repository = ApprovalRepository(database)
+        completed_at = BASE_TIME + timedelta(seconds=5)
+        request = ApprovalRequest(
+            id="cccccccccccccccc",
+            tool_name="create_note",
+            arguments={"nested": [1, 2]},
+            status=ApprovalStatus.COMPLETED,
+            created_at=BASE_TIME,
+            updated_at=completed_at,
+            executed_at=completed_at,
+            execution_result={"ok": True},
+        )
+        stored = await repository.create(request)
+        loaded = await repository.get_by_id(stored.id)
+        assert loaded is not None
+        assert loaded.status == ApprovalStatus.COMPLETED
+        assert loaded.executed_at == completed_at
+        assert loaded.execution_result == {"ok": True}

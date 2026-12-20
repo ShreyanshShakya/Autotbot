@@ -267,3 +267,18 @@ class TestAuditRepository:
 
         with pytest.raises(PersistenceError):
             await AuditRepository(database).get_events_by_approval_id(APPROVAL_ID)
+
+
+class TestAuditRepositoryFailurePaths:
+    """Sanitized database errors for append and retrieval."""
+
+    async def test_append_and_load_table_errors_are_sanitized(self, database: Database) -> None:
+        await _seed_approval(database)
+        repository = AuditRepository(database)
+        async with database.connection() as connection:
+            await connection.execute("ALTER TABLE audit_events RENAME TO audit_events_old")
+        event = AuditEvent(approval_request_id=APPROVAL_ID, event_type="created")
+        with pytest.raises(PersistenceError):
+            await repository.append_event(event)
+        with pytest.raises(PersistenceError):
+            await repository.get_events_by_approval_id(APPROVAL_ID)

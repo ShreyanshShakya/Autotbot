@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any, cast
 from unittest.mock import patch
 
 import aiosqlite
@@ -15,11 +17,17 @@ from app.database import (
     SCHEMA_VERSION,
     Database,
     DatabaseConfigurationError,
+    DatabaseConnectionError,
     DatabaseInitializationError,
+    ExecutionRecordNotFoundError,
     SerializationError,
+    TransactionError,
     get_schema_version,
+    initialize_schema,
     transaction,
 )
+from app.database import schema as schema_module
+from app.database.schema import Migration
 from app.database.serialization import (
     deserialize_json,
     deserialize_timestamp,
@@ -377,6 +385,7 @@ class TestSerializationHelpers:
         serialized = serialize_timestamp(aware)
         assert serialized == "2026-01-02T03:04:05.123456"
         assert deserialize_timestamp(serialized) == naive
+        assert deserialize_timestamp("2026-01-02T08:34:05.123456+05:30") == naive
         assert deserialize_timestamp(None) is None
         assert utc_now().tzinfo is None
 
@@ -398,3 +407,199 @@ class TestSerializationHelpers:
             deserialize_json("{not-json")
         with pytest.raises(SerializationError):
             deserialize_json('{"value": NaN}')
+
+
+class _FakeConnection:
+    """Minimal connection stub for transaction error-path tests."""
+
+    def __init__(
+        self,
+        *,
+        in_transaction: bool = False,
+        failing_sql: str | None = None,
+        commit_error: bool = False,
+        rollback_error: bool = False,
+    ) -> None:
+        self.in_transaction = in_transaction
+        self.failing_sql = failing_sql
+        self.commit_error = commit_error
+        self.rollback_error = rollback_error
+        self.executed: list[str] = []
+        self.rollback_calls = 0
+        self.commit_calls = 0
+
+    async def execute(self, sql: str, parameters: Any = None) -> Any:
+        self.executed.append(sql)
+        if self.failing_sql is not None and sql.startswith(self.failing_sql):
+            raise RuntimeError(f"simulated failure: {sql}")
+        return None
+
+    async def commit(self) -> None:
+        self.commit_calls += 1
+        if self.commit_error:
+            raise RuntimeError("simulated commit failure")
+
+    async def rollback(self) -> None:
+        self.rollback_calls += 1
+        if self.rollback_error:
+            raise RuntimeError("simulated rollback failure")
+
+
+class TestDatabaseFailurePaths:
+    """Sanitized infrastructure failures and transaction error handling."""
+
+    async def test_initialize_wraps_unexpected_schema_errors(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def broken_initialize(database: Database) -> None:
+            raise RuntimeError("unexpected schema failure")
+
+        monkeypatch.setattr(schema_module, "initialize_schema", broken_initialize)
+        database = Database(tmp_path / "unexpected.db")
+        with pytest.raises(DatabaseInitializationError):
+            await database.initialize()
+        assert database.initialized is False
+
+    async def test_open_connection_failure_is_sanitized(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def fail_connect(*args: Any, **kwargs: Any) -> Any:
+            raise sqlite3.OperationalError("cannot open")
+
+        monkeypatch.setattr("app.database.connection.aiosqlite.connect", fail_connect)
+        database = Database(tmp_path / "unopenable.db")
+        with pytest.raises(DatabaseConnectionError):
+            await database._open_connection()
+
+    async def test_configuration_failure_closes_connection(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class BrokenConnection:
+            def __init__(self) -> None:
+                self.row_factory: Any = None
+                self.closed = False
+
+            async def execute(self, sql: str, parameters: Any = None) -> Any:
+                raise RuntimeError("pragma failed")
+
+            async def close(self) -> None:
+                self.closed = True
+
+        broken = BrokenConnection()
+
+        async def fake_connect(*args: Any, **kwargs: Any) -> Any:
+            return broken
+
+        monkeypatch.setattr("app.database.connection.aiosqlite.connect", fake_connect)
+        database = Database(tmp_path / "broken-config.db")
+        with pytest.raises(DatabaseConnectionError):
+            await database._open_connection()
+        assert broken.closed is True
+
+    async def test_configure_connection_failure_is_sanitized(self) -> None:
+        class FailingConnection:
+            row_factory: Any = None
+
+            async def execute(self, sql: str, parameters: Any = None) -> Any:
+                raise RuntimeError("pragma failed")
+
+        database = Database(":memory:")
+        with pytest.raises(DatabaseConnectionError):
+            await database._configure_connection(cast(Any, FailingConnection()))
+
+    def test_execution_record_not_found_error_attributes(self) -> None:
+        error = ExecutionRecordNotFoundError("0123456789abcdef")
+        assert error.approval_id == "0123456789abcdef"
+        assert error.details == {"approval_id": "0123456789abcdef"}
+
+    async def test_transaction_begin_failure_is_wrapped(self) -> None:
+        connection: Any = _FakeConnection(failing_sql="BEGIN")
+        with pytest.raises(TransactionError):
+            async with transaction(connection):
+                pass
+
+    async def test_transaction_commit_failure_rolls_back(self) -> None:
+        connection: Any = _FakeConnection(commit_error=True)
+        with pytest.raises(TransactionError):
+            async with transaction(connection):
+                pass
+        assert connection.commit_calls == 1
+        assert connection.rollback_calls == 1
+
+    async def test_transaction_rollback_failure_is_wrapped(self) -> None:
+        connection: Any = _FakeConnection(rollback_error=True)
+        with pytest.raises(TransactionError):
+            async with transaction(connection):
+                raise ValueError("body failure")
+
+    async def test_savepoint_begin_failure_is_wrapped(self) -> None:
+        connection: Any = _FakeConnection(in_transaction=True, failing_sql="SAVEPOINT")
+        with pytest.raises(TransactionError):
+            async with transaction(connection):
+                pass
+
+    async def test_savepoint_rollback_failure_is_wrapped(self) -> None:
+        connection: Any = _FakeConnection(in_transaction=True, failing_sql="ROLLBACK TO SAVEPOINT")
+        with pytest.raises(TransactionError):
+            async with transaction(connection):
+                raise ValueError("inner failure")
+
+    async def test_savepoint_release_failure_is_wrapped(self) -> None:
+        connection: Any = _FakeConnection(in_transaction=True, failing_sql="RELEASE SAVEPOINT")
+        with pytest.raises(TransactionError):
+            async with transaction(connection):
+                pass
+
+    async def test_schema_version_read_failure_is_sanitized(self, tmp_path: Path) -> None:
+        database = Database(tmp_path / "uninitialized.db")
+        with pytest.raises(DatabaseInitializationError):
+            await get_schema_version(database)
+
+    async def test_schema_metadata_creation_failure_is_sanitized(self) -> None:
+        database = Database(":memory:")
+        try:
+            async with database.connection() as connection:
+                await connection.execute("CREATE TABLE metadata_probe (value INTEGER)")
+                await connection.execute("CREATE INDEX schema_migrations ON metadata_probe (value)")
+            with pytest.raises(DatabaseInitializationError):
+                await initialize_schema(database)
+        finally:
+            await database.close()
+
+    async def test_schema_migration_read_failure_is_sanitized(self) -> None:
+        database = Database(":memory:")
+        try:
+            async with database.connection() as connection:
+                await connection.execute("CREATE TABLE schema_migrations (bad TEXT)")
+            with pytest.raises(DatabaseInitializationError):
+                await initialize_schema(database)
+        finally:
+            await database.close()
+
+    async def test_migration_apply_failure_is_sanitized(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        broken = (Migration(version=1, name="broken", statements=("NOT VALID SQL",)),)
+        monkeypatch.setattr(schema_module, "MIGRATIONS", broken)
+        database = Database(":memory:")
+        try:
+            with pytest.raises(DatabaseInitializationError):
+                await database.initialize()
+            assert database.initialized is False
+        finally:
+            await database.close()
+
+    async def test_migration_database_error_is_propagated(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def failing_transaction(connection: Any, *, immediate: bool = False) -> Any:
+            raise TransactionError("begin failed")
+            yield
+
+        monkeypatch.setattr(schema_module, "transaction", failing_transaction)
+        migration = Migration(version=1, name="failed", statements=("SELECT 1",))
+        with pytest.raises(TransactionError):
+            await schema_module._apply_migration(cast(Any, object()), migration)

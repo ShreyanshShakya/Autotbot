@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from app.approval.models import ApprovalRequest, ApprovalStatus, AuditEvent
+from app.approval.models import ApprovalRequest, ApprovalStatus, AuditEvent, ExecutionStatus
 from app.core.exceptions import ApprovalNotFoundError, ConflictError, InvalidStateTransitionError
 from app.database import Database, PersistenceError, SerializationError
 from app.repositories.approval_repository import ApprovalRepository
@@ -420,3 +420,120 @@ class TestCompletion:
         assert record is not None
         with pytest.raises(ValidationError):
             record.error = "mutated"  # type: ignore[misc]
+
+
+class TestExecutionRecordValidation:
+    """ExecutionRecord invariants reject malformed persisted rows."""
+
+    def test_rejects_non_executable_status(self) -> None:
+        with pytest.raises(ValidationError):
+            ExecutionRecord(
+                approval_id="0123456789abcdef",
+                status=ExecutionStatus.PENDING,
+                started_at=BASE_TIME,
+            )
+
+    def test_rejects_inconsistent_timestamps_and_metadata(self) -> None:
+        invalid_cases = [
+            {
+                "approval_id": "0123456789abcdef",
+                "status": ExecutionStatus.COMPLETED,
+                "started_at": BASE_TIME,
+                "completed_at": BASE_TIME - timedelta(seconds=1),
+            },
+            {
+                "approval_id": "0123456789abcdef",
+                "status": ExecutionStatus.EXECUTING,
+                "started_at": BASE_TIME,
+                "completed_at": BASE_TIME,
+            },
+            {
+                "approval_id": "0123456789abcdef",
+                "status": ExecutionStatus.COMPLETED,
+                "started_at": BASE_TIME,
+            },
+            {
+                "approval_id": "0123456789abcdef",
+                "status": ExecutionStatus.EXECUTING,
+                "started_at": BASE_TIME,
+                "result": {"not": "allowed"},
+            },
+            {
+                "approval_id": "0123456789abcdef",
+                "status": ExecutionStatus.FAILED,
+                "started_at": BASE_TIME,
+                "completed_at": BASE_TIME,
+                "error": "   ",
+            },
+            {
+                "approval_id": "0123456789abcdef",
+                "status": ExecutionStatus.COMPLETED,
+                "started_at": BASE_TIME,
+                "completed_at": BASE_TIME,
+                "error": "not allowed",
+            },
+            {
+                "approval_id": "0123456789abcdef",
+                "status": ExecutionStatus.FAILED,
+                "started_at": BASE_TIME,
+                "completed_at": BASE_TIME,
+            },
+            {
+                "approval_id": "0123456789abcdef",
+                "status": ExecutionStatus.COMPLETED,
+                "started_at": BASE_TIME,
+                "completed_at": BASE_TIME,
+                "reconciliation_notes": "not allowed",
+            },
+        ]
+        for payload in invalid_cases:
+            with pytest.raises(ValidationError):
+                ExecutionRecord.model_validate(payload)
+
+
+class TestExecutionFailurePaths:
+    """Constraint, corruption, and sanitized error behavior."""
+
+    async def test_claim_existing_execution_row_conflicts_and_rolls_back(
+        self, database: Database
+    ) -> None:
+        await _approved_request(database)
+        timestamp = "2026-04-01T09:00:00.000000"
+        async with database.connection() as connection:
+            await connection.execute(
+                """
+                INSERT INTO execution_records (
+                    approval_id, status, started_at, completed_at
+                ) VALUES (?, ?, ?, ?)
+                """,
+                (APPROVAL_ID, "completed", timestamp, timestamp),
+            )
+
+        with pytest.raises(ConflictError, match="already exists"):
+            await ExecutionRepository(database).claim(APPROVAL_ID)
+
+        loaded = await ApprovalRepository(database).get_by_id(APPROVAL_ID)
+        assert loaded is not None and loaded.status == ApprovalStatus.APPROVED
+
+    async def test_get_execution_missing_table_error_is_sanitized(self, database: Database) -> None:
+        async with database.connection() as connection:
+            await connection.execute(
+                "ALTER TABLE execution_records RENAME TO execution_records_archived"
+            )
+        with pytest.raises(PersistenceError):
+            await ExecutionRepository(database).get_execution(APPROVAL_ID)
+
+    async def test_corrupt_result_json_is_rejected_safely(self, database: Database) -> None:
+        await _approved_request(database)
+        repository = ExecutionRepository(database)
+        await repository.claim(APPROVAL_ID, now=BASE_TIME + timedelta(seconds=1))
+        async with database.connection() as connection:
+            await connection.execute("PRAGMA ignore_check_constraints = ON")
+            await connection.execute(
+                "UPDATE execution_records SET result_json = ? WHERE approval_id = ?",
+                ("{broken-json", APPROVAL_ID),
+            )
+            await connection.execute("PRAGMA ignore_check_constraints = OFF")
+
+        with pytest.raises(PersistenceError):
+            await repository.get_execution(APPROVAL_ID)
