@@ -19,7 +19,13 @@ class ConfigurationError(AutobotError):
 
 
 class ToolError(AutobotError):
-    """Raised when a tool execution fails."""
+    """Raised when a tool execution fails.
+
+    A generic ``ToolError`` does not imply that no external side effect
+    occurred. Execution coordination therefore treats it as an ambiguous
+    outcome unless it is the narrowly scoped
+    :class:`ConfirmedNoSideEffectError` subclass.
+    """
 
     def __init__(
         self,
@@ -29,6 +35,16 @@ class ToolError(AutobotError):
     ) -> None:
         super().__init__(message, details)
         self.tool_name = tool_name
+
+
+class ConfirmedNoSideEffectError(ToolError):
+    """Explicitly reports a tool failure that occurred before any side effect.
+
+    Tools must use this subclass only when they can guarantee that no external
+    state changed and no side effect remains in flight. Execution coordination
+    persists such failures as terminal ``FAILED``. All other ``ToolError``
+    instances are treated as ambiguous and require reconciliation.
+    """
 
 
 class ToolNotFoundError(AutobotError):

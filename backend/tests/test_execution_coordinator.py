@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
 from app.approval.execution import (
     ExecutionCoordinator,
@@ -26,6 +27,7 @@ from app.approval.service import ApprovalService
 from app.core.exceptions import (
     ApprovalExpiredError,
     ApprovalNotFoundError,
+    ConfirmedNoSideEffectError,
     ConflictError,
     ExecutionError,
     InvalidStateTransitionError,
@@ -258,6 +260,13 @@ class TestDiagnosticsAndPermissionSnapshot:
         assert permission == ToolPermission.WRITE
         assert approval == ToolApproval.HUMAN
 
+    def test_tool_result_requires_explicit_confirmation_for_no_side_effect(self) -> None:
+        assert ToolResult(success=False, error="failed").confirmed_no_side_effect is False
+        confirmed = ToolResult(success=False, error="failed", confirmed_no_side_effect=True)
+        assert confirmed.confirmed_no_side_effect is True
+        with pytest.raises(PydanticValidationError, match="confirmed_no_side_effect"):
+            ToolResult(success=True, confirmed_no_side_effect=True)
+
     @pytest.mark.parametrize(
         ("events", "message", "reason"),
         [
@@ -407,9 +416,9 @@ class TestSuccessfulExecution:
 
 
 class TestConfirmedFailures:
-    """ToolError and unsuccessful tool results persist FAILED without retries."""
+    """Only explicit no-side-effect failures persist FAILED without retries."""
 
-    async def test_tool_error_is_sanitized_persisted_and_not_retried(
+    async def test_confirmed_no_side_effect_error_is_sanitized_persisted_and_not_retried(
         self,
         database: Database,
     ) -> None:
@@ -417,7 +426,10 @@ class TestConfirmedFailures:
         approved = await _approved(harness)
 
         async def fail(_arguments: dict[str, Any]) -> ToolResult:
-            raise ToolError("upstream failed password=hunter2", "write_note")
+            raise ConfirmedNoSideEffectError(
+                "upstream rejected password=hunter2",
+                "write_note",
+            )
 
         harness.tool.execute_impl = fail
         execution_time = BASE_TIME + timedelta(minutes=1)
@@ -440,14 +452,14 @@ class TestConfirmedFailures:
         loaded = await harness.approvals.get_by_id(approved.id)
         assert loaded is not None
         assert loaded.status == ApprovalStatus.FAILED
-        assert loaded.execution_error == "upstream failed password=[REDACTED]"
+        assert loaded.execution_error == "upstream rejected password=[REDACTED]"
         assert loaded.execution_result is None
         assert loaded.executed_at == execution_time
         assert loaded.updated_at == execution_time
         record = await harness.executions.get_execution(approved.id)
         assert record is not None
         assert record.status == ExecutionStatus.FAILED
-        assert record.error == "upstream failed password=[REDACTED]"
+        assert record.error == "upstream rejected password=[REDACTED]"
         assert record.completed_at == execution_time
         events = await harness.audits.get_events_by_approval_id(approved.id)
         assert [event.event_type for event in events] == [
@@ -476,12 +488,12 @@ class TestConfirmedFailures:
     @pytest.mark.parametrize(
         ("error", "expected"),
         [
-            (None, "Tool reported a confirmed failure"),
+            (None, "Tool reported a confirmed no-side-effect failure"),
             ("   ", "Tool execution failed"),
             ("provider rejected api_key=secret-value", "provider rejected api_key=[REDACTED]"),
         ],
     )
-    async def test_unsuccessful_tool_result_is_persisted_as_failed(
+    async def test_confirmed_unsuccessful_tool_result_is_persisted_as_failed(
         self,
         database: Database,
         error: str | None,
@@ -491,7 +503,11 @@ class TestConfirmedFailures:
         approved = await _approved(harness)
 
         async def fail(_arguments: dict[str, Any]) -> ToolResult:
-            return ToolResult(success=False, error=error)
+            return ToolResult(
+                success=False,
+                error=error,
+                confirmed_no_side_effect=True,
+            )
 
         harness.tool.execute_impl = fail
 
@@ -509,7 +525,194 @@ class TestConfirmedFailures:
 
 
 class TestAmbiguousOutcomes:
-    """Uncertain outcomes persist REQUIRES_RECONCILIATION and never auto-retry."""
+    """Ambiguous outcomes persist REQUIRES_RECONCILIATION and never auto-retry."""
+
+    async def test_generic_tool_error_requires_reconciliation(
+        self,
+        database: Database,
+    ) -> None:
+        harness = _harness(database)
+        approved = await _approved(harness)
+
+        async def fail(_arguments: dict[str, Any]) -> ToolResult:
+            raise ToolError("upstream failed password=hunter2", "write_note")
+
+        harness.tool.execute_impl = fail
+        execution_time = BASE_TIME + timedelta(minutes=1)
+
+        with pytest.raises(ReconciliationRequiredError) as exc:
+            await harness.coordinator.execute(
+                approved.id,
+                actor="worker-1",
+                now=execution_time,
+                details={"api_key": "delivery-secret"},
+            )
+
+        expected_error = (
+            "Tool raised ToolError during execution; external outcome is uncertain: "
+            "upstream failed password=[REDACTED]"
+        )
+        assert exc.value.approval_id == approved.id
+        assert exc.value.details == {"tool_name": "write_note", "recorded": True}
+        assert "hunter2" not in str(exc.value)
+        assert "delivery-secret" not in str(exc.value)
+        assert harness.tool.invocations == 1
+
+        loaded = await harness.approvals.get_by_id(approved.id)
+        assert loaded is not None
+        assert loaded.status == ApprovalStatus.REQUIRES_RECONCILIATION
+        assert loaded.execution_error == expected_error
+        assert loaded.reconciliation_notes == (
+            "Verify external side effects before attempting any retry."
+        )
+        assert loaded.execution_result is None
+        assert loaded.executed_at == execution_time
+        record = await harness.executions.get_execution(approved.id)
+        assert record is not None
+        assert record.status == ExecutionStatus.REQUIRES_RECONCILIATION
+        assert record.error == expected_error
+        assert record.reconciliation_notes == loaded.reconciliation_notes
+        assert record.completed_at == execution_time
+        events = await harness.audits.get_events_by_approval_id(approved.id)
+        assert [event.event_type for event in events] == [
+            "created",
+            "approved",
+            "execution_claimed",
+            "reconciliation_required",
+        ]
+        assert events[-1].actor == "worker-1"
+        assert events[-1].previous_status == ApprovalStatus.EXECUTING
+        assert events[-1].new_status == ApprovalStatus.REQUIRES_RECONCILIATION
+        assert events[-1].details == {
+            "tool_name": "write_note",
+            "api_key": "[REDACTED]",
+        }
+        assert "hunter2" not in str(events[-1].details)
+
+        with pytest.raises(InvalidStateTransitionError):
+            await harness.coordinator.execute(
+                approved.id,
+                actor="worker-2",
+                now=execution_time + timedelta(minutes=1),
+            )
+        assert harness.tool.invocations == 1
+        assert len(await harness.audits.get_events_by_approval_id(approved.id)) == len(events)
+
+    @pytest.mark.parametrize(
+        ("error", "expected"),
+        [
+            (
+                None,
+                "Tool reported an unsuccessful result without confirming that no side "
+                "effects occurred; outcome is uncertain",
+            ),
+            ("   ", "Execution outcome is uncertain"),
+            ("provider rejected api_key=secret-value", "provider rejected api_key=[REDACTED]"),
+        ],
+    )
+    async def test_unconfirmed_unsuccessful_tool_result_requires_reconciliation(
+        self,
+        database: Database,
+        error: str | None,
+        expected: str,
+    ) -> None:
+        harness = _harness(database)
+        approved = await _approved(harness)
+
+        async def fail(_arguments: dict[str, Any]) -> ToolResult:
+            return ToolResult(success=False, error=error)
+
+        harness.tool.execute_impl = fail
+        execution_time = BASE_TIME + timedelta(minutes=1)
+
+        with pytest.raises(ReconciliationRequiredError) as exc:
+            await harness.coordinator.execute(approved.id, now=execution_time)
+
+        assert exc.value.details == {"tool_name": "write_note", "recorded": True}
+        assert harness.tool.invocations == 1
+        loaded = await harness.approvals.get_by_id(approved.id)
+        assert loaded is not None
+        assert loaded.status == ApprovalStatus.REQUIRES_RECONCILIATION
+        assert loaded.execution_error == expected
+        assert loaded.reconciliation_notes == (
+            "Verify external side effects before attempting any retry."
+        )
+        assert loaded.execution_result is None
+        record = await harness.executions.get_execution(approved.id)
+        assert record is not None
+        assert record.status == ExecutionStatus.REQUIRES_RECONCILIATION
+        events = await harness.audits.get_events_by_approval_id(approved.id)
+        assert events[-1].event_type == "reconciliation_required"
+
+        with pytest.raises(InvalidStateTransitionError):
+            await harness.coordinator.execute(
+                approved.id,
+                now=execution_time + timedelta(minutes=1),
+            )
+        assert harness.tool.invocations == 1
+
+    async def test_cancelled_tool_execution_persists_reconciliation_and_does_not_retry(
+        self,
+        database: Database,
+    ) -> None:
+        harness = _harness(database)
+        approved = await _approved(harness)
+        started = asyncio.Event()
+
+        async def wait_until_cancelled(_arguments: dict[str, Any]) -> None:
+            started.set()
+            await asyncio.Event().wait()
+
+        harness.tool.execution_hook = wait_until_cancelled
+        execution_time = BASE_TIME + timedelta(minutes=1)
+        task = asyncio.create_task(
+            harness.coordinator.execute(
+                approved.id,
+                actor="worker-1",
+                now=execution_time,
+                details={"api_key": "cancellation-secret"},
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=2)
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2)
+
+        assert harness.tool.invocations == 1
+        loaded = await harness.approvals.get_by_id(approved.id)
+        assert loaded is not None
+        assert loaded.status == ApprovalStatus.REQUIRES_RECONCILIATION
+        assert loaded.execution_error == (
+            "Tool execution was cancelled; external outcome is uncertain"
+        )
+        assert loaded.reconciliation_notes == (
+            "Verify external side effects before attempting any retry."
+        )
+        assert loaded.execution_result is None
+        record = await harness.executions.get_execution(approved.id)
+        assert record is not None
+        assert record.status == ExecutionStatus.REQUIRES_RECONCILIATION
+        events = await harness.audits.get_events_by_approval_id(approved.id)
+        assert [event.event_type for event in events] == [
+            "created",
+            "approved",
+            "execution_claimed",
+            "reconciliation_required",
+        ]
+        assert events[-1].details == {
+            "tool_name": "write_note",
+            "api_key": "[REDACTED]",
+        }
+
+        with pytest.raises(InvalidStateTransitionError):
+            await harness.coordinator.execute(
+                approved.id,
+                actor="worker-2",
+                now=execution_time + timedelta(minutes=1),
+            )
+        assert harness.tool.invocations == 1
+        assert len(await harness.audits.get_events_by_approval_id(approved.id)) == len(events)
 
     async def test_unexpected_tool_exception_requires_reconciliation(
         self,
@@ -773,6 +976,62 @@ class TestPersistenceFailures:
             )
         assert harness.tool.invocations == 1
 
+    async def test_ambiguous_failure_reconciliation_persistence_failure_leaves_executing(
+        self,
+        database: Database,
+    ) -> None:
+        harness = _harness(database)
+        approved = await _approved(harness)
+
+        async def fail(_arguments: dict[str, Any]) -> ToolResult:
+            raise ToolError("connection dropped after request was sent", "write_note")
+
+        harness.tool.execute_impl = fail
+        await _audit_trigger(
+            database,
+            "fail_reconciliation_audit",
+            "NEW.event_type = 'reconciliation_required'",
+        )
+        execution_time = BASE_TIME + timedelta(minutes=1)
+
+        with pytest.raises(ReconciliationRequiredError) as exc:
+            await harness.coordinator.execute(
+                approved.id,
+                actor="worker-1",
+                now=execution_time,
+                details={"api_key": "secret-value"},
+            )
+
+        assert exc.value.details == {"tool_name": "write_note", "recorded": False}
+        assert "could not be persisted for reconciliation" in str(exc.value)
+        assert "simulated audit write failure" not in str(exc.value)
+        assert "secret-value" not in str(exc.value)
+        assert isinstance(exc.value.__cause__, PersistenceError)
+        assert harness.tool.invocations == 1
+        loaded = await harness.approvals.get_by_id(approved.id)
+        assert loaded is not None
+        assert loaded.status == ApprovalStatus.EXECUTING
+        assert loaded.execution_error is None
+        assert loaded.reconciliation_notes is None
+        record = await harness.executions.get_execution(approved.id)
+        assert record is not None
+        assert record.status == ExecutionStatus.EXECUTING
+        assert record.completed_at is None
+        events = await harness.audits.get_events_by_approval_id(approved.id)
+        assert [event.event_type for event in events] == [
+            "created",
+            "approved",
+            "execution_claimed",
+        ]
+
+        with pytest.raises(ConflictError, match="already executing"):
+            await harness.coordinator.execute(
+                approved.id,
+                actor="worker-2",
+                now=execution_time + timedelta(minutes=1),
+            )
+        assert harness.tool.invocations == 1
+
     async def test_confirmed_failure_persistence_failure_propagates_persistence_error(
         self,
         database: Database,
@@ -781,7 +1040,7 @@ class TestPersistenceFailures:
         approved = await _approved(harness)
 
         async def fail(_arguments: dict[str, Any]) -> ToolResult:
-            raise ToolError("confirmed upstream rejection", "write_note")
+            raise ConfirmedNoSideEffectError("confirmed upstream rejection", "write_note")
 
         harness.tool.execute_impl = fail
         await _audit_trigger(database, "fail_failed_audit", "NEW.event_type = 'failed'")

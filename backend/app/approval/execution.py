@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Mapping
+from contextlib import suppress
 from datetime import datetime
 from typing import Any, NoReturn
 
@@ -19,6 +21,7 @@ from app.approval.service import (
 from app.core.exceptions import (
     ApprovalExpiredError,
     ApprovalNotFoundError,
+    ConfirmedNoSideEffectError,
     ConflictError,
     ExecutionError,
     ReconciliationRequiredError,
@@ -128,9 +131,12 @@ class ExecutionCoordinator:
         """Execute an approved request once and persist its confirmed outcome.
 
         Tool execution happens strictly after the atomic claim transaction has
-        committed. Confirmed failures raise ``ExecutionError`` after persistent
-        ``FAILED`` state. Ambiguous outcomes raise ``ReconciliationRequiredError``
-        after attempting to persist ``REQUIRES_RECONCILIATION``.
+        committed. Only an explicit confirmed no-side-effect failure is
+        persisted as ``FAILED`` and raised as ``ExecutionError``. Generic
+        ``ToolError`` instances, unexpected exceptions, timeouts, unknown return
+        values, serialization failures, and cancellation are ambiguous: the
+        coordinator attempts to persist ``REQUIRES_RECONCILIATION`` and never
+        retries automatically.
         """
         claim_time = normalize_now(now)
         approval = await self._approvals.get_by_id(approval_id)
@@ -155,7 +161,7 @@ class ExecutionCoordinator:
 
         try:
             tool_result = await tool.execute(validated_arguments)
-        except ToolError as exc:
+        except ConfirmedNoSideEffectError as exc:
             await self._raise_confirmed_failure(
                 approval,
                 error=str(exc),
@@ -164,6 +170,32 @@ class ExecutionCoordinator:
                 details=details,
                 cause=exc,
             )
+        except ToolError as exc:
+            await self._raise_reconciliation(
+                approval,
+                error=(
+                    "Tool raised ToolError during execution; external outcome is "
+                    f"uncertain: {exc}"
+                ),
+                notes="Verify external side effects before attempting any retry.",
+                actor=actor,
+                now=normalize_now(now),
+                details=details,
+                cause=exc,
+            )
+        except asyncio.CancelledError:
+            # Cancellation must propagate; if reconciliation persistence also
+            # fails the request remains EXECUTING for manual resolution.
+            with suppress(Exception):
+                await self._persist_reconciliation(
+                    approval,
+                    error="Tool execution was cancelled; external outcome is uncertain",
+                    notes="Verify external side effects before attempting any retry.",
+                    actor=actor,
+                    now=normalize_now(now),
+                    details=details,
+                )
+            raise
         except Exception as exc:
             await self._raise_reconciliation(
                 approval,
@@ -190,9 +222,23 @@ class ExecutionCoordinator:
             )
 
         if not tool_result.success:
-            await self._raise_confirmed_failure(
+            if tool_result.confirmed_no_side_effect:
+                await self._raise_confirmed_failure(
+                    approval,
+                    error=(tool_result.error or "Tool reported a confirmed no-side-effect failure"),
+                    actor=actor,
+                    now=normalize_now(now),
+                    details=details,
+                    cause=None,
+                )
+            await self._raise_reconciliation(
                 approval,
-                error=tool_result.error or "Tool reported a confirmed failure",
+                error=(
+                    tool_result.error
+                    or "Tool reported an unsuccessful result without confirming that "
+                    "no side effects occurred; outcome is uncertain"
+                ),
+                notes="Verify external side effects before attempting any retry.",
                 actor=actor,
                 now=normalize_now(now),
                 details=details,
@@ -336,6 +382,27 @@ class ExecutionCoordinator:
             raise execution_error
         raise execution_error from cause
 
+    async def _persist_reconciliation(
+        self,
+        approval: ApprovalRequest,
+        *,
+        error: str,
+        notes: str,
+        actor: str | None,
+        now: datetime,
+        details: Mapping[str, Any] | None,
+    ) -> None:
+        safe_error = _sanitize_diagnostic(error) or "Execution outcome is uncertain"
+        safe_notes = _sanitize_diagnostic(notes) or None
+        await self._executions.requires_reconciliation(
+            approval.id,
+            error=safe_error,
+            notes=safe_notes,
+            actor=actor,
+            now=now,
+            details=details,
+        )
+
     async def _raise_reconciliation(
         self,
         approval: ApprovalRequest,
@@ -347,13 +414,11 @@ class ExecutionCoordinator:
         details: Mapping[str, Any] | None,
         cause: BaseException | None,
     ) -> NoReturn:
-        safe_error = _sanitize_diagnostic(error) or "Execution outcome is uncertain"
-        safe_notes = _sanitize_diagnostic(notes) or None
         try:
-            await self._executions.requires_reconciliation(
-                approval.id,
-                error=safe_error,
-                notes=safe_notes,
+            await self._persist_reconciliation(
+                approval,
+                error=error,
+                notes=notes,
                 actor=actor,
                 now=now,
                 details=details,
