@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from types import MappingProxyType
+from typing import Any, cast
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_serializer, field_validator, model_validator
 
 
 class ApprovalStatus(StrEnum):
@@ -65,26 +67,56 @@ TERMINAL_STATES: set[ApprovalStatus] = {
 }
 
 
-def _deep_freeze_arguments(v: dict[str, Any] | None) -> dict[str, Any]:
-    """Create a deep copy of arguments to prevent external mutation."""
-    if v is None:
-        return {}
-    # For now, use a simple deep copy approach
-    # In Phase A2, this will be replaced with proper deep-freeze/thaw
-    import copy
+def _deep_freeze(obj: Any) -> Any:
+    """Recursively convert mutable containers to immutable equivalents.
 
-    return copy.deepcopy(v)
+    Dictionaries become ``MappingProxyType`` instances and lists become
+    tuples. All other values, including immutable scalars, are preserved.
+    """
+    if isinstance(obj, dict):
+        return MappingProxyType({key: _deep_freeze(value) for key, value in obj.items()})
+    if isinstance(obj, list):
+        return tuple(_deep_freeze(item) for item in obj)
+    return obj
+
+
+def _deep_thaw(obj: Any) -> Any:
+    """Recursively convert immutable containers back to mutable equivalents.
+
+    ``MappingProxyType`` instances become dicts and tuples become lists. All
+    other values are preserved. The result is independent of the input.
+    """
+    if isinstance(obj, MappingProxyType):
+        return {key: _deep_thaw(value) for key, value in obj.items()}
+    if isinstance(obj, tuple):
+        return [_deep_thaw(item) for item in obj]
+    return obj
+
+
+def _deep_freeze_arguments(v: Mapping[str, Any] | None) -> MappingProxyType[str, Any]:
+    """Deep-freeze tool arguments into an immutable top-level mapping."""
+    if v is None:
+        return MappingProxyType({})
+    return MappingProxyType({key: _deep_freeze(value) for key, value in v.items()})
 
 
 class ApprovalRequest(BaseModel):
-    """Immutable approval request captured at creation time."""
+    """Immutable approval request captured at creation time.
+
+    The arguments field is deep-frozen at construction so that neither the
+    original input nor mutations through the model can alter it. Arguments
+    cannot be reassigned after initialization; other fields remain mutable
+    for lifecycle updates by the service layer.
+    """
 
     id: str = Field(
         default_factory=lambda: uuid4().hex[:16],
         description="Unique approval request identifier (16-char hex)",
     )
     tool_name: str = Field(description="Name of the tool requiring approval")
-    arguments: dict[str, Any] = Field(description="Tool arguments captured at creation; immutable")
+    arguments: Mapping[str, Any] = Field(
+        description="Tool arguments captured at creation; deep-immutable"
+    )
     status: ApprovalStatus = Field(
         default=ApprovalStatus.PENDING, description="Current lifecycle state"
     )
@@ -111,9 +143,35 @@ class ApprovalRequest(BaseModel):
 
     @field_validator("arguments", mode="before")
     @classmethod
-    def _ensure_arguments_immutable(cls, v: dict[str, Any] | None) -> dict[str, Any]:
-        """Create a deep copy to prevent external mutation."""
+    def _normalize_arguments(cls, v: Any) -> Any:
+        """Treat explicit None arguments as an empty mapping."""
+        return {} if v is None else v
+
+    @field_validator("arguments", mode="after")
+    @classmethod
+    def _freeze_arguments(cls, v: Mapping[str, Any]) -> MappingProxyType[str, Any]:
+        """Deep-freeze arguments so they cannot be mutated through the model."""
         return _deep_freeze_arguments(v)
+
+    @model_validator(mode="after")
+    def _mark_arguments_initialized(self) -> ApprovalRequest:
+        """Record that arguments are locked against reassignment."""
+        object.__setattr__(self, "_arguments_initialized", True)
+        return self
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Block reassignment of arguments after model initialization."""
+        if name == "arguments" and getattr(self, "_arguments_initialized", False):
+            raise AttributeError(
+                "Cannot reassign 'arguments' after model initialization. "
+                "Arguments are immutable once the approval request is created."
+            )
+        super().__setattr__(name, value)
+
+    @field_serializer("arguments")
+    def _serialize_arguments(self, v: Mapping[str, Any]) -> dict[str, Any]:
+        """Serialize arguments as mutable, independent dicts and lists."""
+        return cast(dict[str, Any], _deep_thaw(v))
 
 
 class ApprovalResult(BaseModel):
