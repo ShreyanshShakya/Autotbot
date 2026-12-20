@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from app.approval.models import ApprovalRequest, ApprovalStatus, AuditEvent
 from app.core.exceptions import (
+    ApprovalExpiredError,
     ApprovalNotFoundError,
     ConflictError,
     InvalidStateTransitionError,
@@ -350,6 +351,86 @@ class TestLifecycleTransitions:
         assert [event.event_type for event in events] == ["created", "expired"]
         assert events[-1].new_status == ApprovalStatus.EXPIRED
 
+    @pytest.mark.parametrize(
+        "lateness",
+        [timedelta(0), timedelta(minutes=5)],
+    )
+    async def test_approved_request_expires_at_and_after_boundary(
+        self,
+        database: Database,
+        lateness: timedelta,
+    ) -> None:
+        repository = ApprovalRepository(database)
+        expiry = BASE_TIME + timedelta(minutes=10)
+        await repository.create(_make_request(expires_at=expiry))
+        await repository.approve(
+            "0123456789abcdef",
+            actor="reviewer",
+            now=BASE_TIME + timedelta(minutes=1),
+        )
+        expired_at = expiry + lateness
+
+        expired = await repository.expire(
+            "0123456789abcdef",
+            actor="sweeper",
+            now=expired_at,
+            details={"reason": "timeout", "api_key": "secret"},
+        )
+
+        assert expired.status == ApprovalStatus.EXPIRED
+        assert expired.updated_at == expired_at
+        assert expired.executed_at is None
+        events = await AuditRepository(database).get_events_by_approval_id(expired.id)
+        assert [event.event_type for event in events] == ["created", "approved", "expired"]
+        assert events[-1].actor == "sweeper"
+        assert events[-1].previous_status == ApprovalStatus.APPROVED
+        assert events[-1].new_status == ApprovalStatus.EXPIRED
+        assert events[-1].details == {
+            "tool_name": "create_note",
+            "reason": "timeout",
+            "api_key": "[REDACTED]",
+        }
+
+        with pytest.raises(ApprovalExpiredError, match="already expired"):
+            await repository.expire(expired.id, now=expired_at + timedelta(minutes=1))
+        loaded = await repository.get_by_id(expired.id)
+        assert loaded is not None and loaded.status == ApprovalStatus.EXPIRED
+        unchanged_events = await AuditRepository(database).get_events_by_approval_id(expired.id)
+        assert [event.event_type for event in unchanged_events] == [
+            "created",
+            "approved",
+            "expired",
+        ]
+
+    async def test_approved_expiry_rolls_back_when_audit_fails(
+        self,
+        database: Database,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        repository = ApprovalRepository(database)
+        expiry = BASE_TIME + timedelta(minutes=10)
+        approved_at = BASE_TIME + timedelta(minutes=1)
+        await repository.create(_make_request(expires_at=expiry))
+        approved = await repository.approve(
+            "0123456789abcdef",
+            now=approved_at,
+        )
+
+        async def fail_append(*args: Any, **kwargs: Any) -> AuditEvent:
+            raise RuntimeError("audit insert failed")
+
+        monkeypatch.setattr(repository._audit, "append_event", fail_append)
+        with pytest.raises(RuntimeError):
+            await repository.expire("0123456789abcdef", now=expiry)
+
+        monkeypatch.undo()
+        loaded = await repository.get_by_id(approved.id)
+        assert loaded is not None
+        assert loaded.status == ApprovalStatus.APPROVED
+        assert loaded.updated_at == approved_at
+        events = await AuditRepository(database).get_events_by_approval_id(approved.id)
+        assert [event.event_type for event in events] == ["created", "approved"]
+
     async def test_expire_without_timestamp_conflicts(self, database: Database) -> None:
         repository = ApprovalRepository(database)
         await repository.create(_make_request())
@@ -395,7 +476,7 @@ class TestLifecycleTransitions:
             await repository.approve("0123456789abcdef", now=BASE_TIME)
         with pytest.raises(InvalidStateTransitionError):
             await repository.reject("0123456789abcdef", now=BASE_TIME)
-        with pytest.raises(InvalidStateTransitionError):
+        with pytest.raises(ConflictError, match="not yet expired"):
             await repository.expire("0123456789abcdef", now=BASE_TIME + timedelta(days=1))
 
     async def test_rejected_request_cannot_be_expired_or_approved(self, database: Database) -> None:

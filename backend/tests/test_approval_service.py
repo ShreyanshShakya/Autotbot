@@ -1017,24 +1017,41 @@ class TestApprovalDecisions:
         with pytest.raises(ApprovalNotFoundError):
             await service.expire("ffffffffffffffff", now=expiry)
 
-    async def test_expire_rejects_requests_without_expiry_or_terminal_state(
+    async def test_expire_handles_approved_requests_and_rejects_terminal_states(
         self,
         database: Database,
     ) -> None:
-        service, _, _, _ = _service(database)
+        service, _, _, audits = _service(database)
         no_expiry = await _pending(service)
         with pytest.raises(ConflictError, match="not yet expired"):
             await service.expire(no_expiry.id, now=BASE_TIME + timedelta(days=1))
 
-        with_expiry = await service.create(
+        expiry = BASE_TIME + timedelta(minutes=5)
+        approved_due = await service.create(
             "write_note",
             {"title": "Plan"},
             now=BASE_TIME,
-            expires_at=BASE_TIME + timedelta(minutes=5),
+            expires_at=expiry,
         )
-        await service.approve(with_expiry.id, now=BASE_TIME + timedelta(minutes=1))
+        await service.approve(
+            approved_due.id, actor="reviewer", now=BASE_TIME + timedelta(minutes=1)
+        )
+        with pytest.raises(ConflictError, match="not yet expired"):
+            await service.expire(approved_due.id, now=expiry - timedelta(seconds=1))
+        still_approved = await service.get_by_id(approved_due.id)
+        assert still_approved is not None and still_approved.status == ApprovalStatus.APPROVED
+
+        expired = await service.expire(approved_due.id, actor="sweeper", now=expiry)
+        assert expired.status == ApprovalStatus.EXPIRED
+        events = await audits.get_events_by_approval_id(approved_due.id)
+        assert [event.event_type for event in events] == ["created", "approved", "expired"]
+        assert events[-1].previous_status == ApprovalStatus.APPROVED
+        assert events[-1].new_status == ApprovalStatus.EXPIRED
+
+        rejected = await _pending(service)
+        await service.reject(rejected.id, now=BASE_TIME + timedelta(minutes=1))
         with pytest.raises(InvalidStateTransitionError):
-            await service.expire(with_expiry.id, now=BASE_TIME + timedelta(minutes=10))
+            await service.expire(rejected.id, now=BASE_TIME + timedelta(days=1))
 
     async def test_expire_due_bulk_expires_only_due_pending_requests(
         self,

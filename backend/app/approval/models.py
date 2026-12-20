@@ -47,7 +47,10 @@ VALID_TRANSITIONS: dict[ApprovalStatus, set[ApprovalStatus]] = {
         ApprovalStatus.REJECTED,
         ApprovalStatus.EXPIRED,
     },
-    ApprovalStatus.APPROVED: {ApprovalStatus.EXECUTING},
+    ApprovalStatus.APPROVED: {
+        ApprovalStatus.EXECUTING,
+        ApprovalStatus.EXPIRED,
+    },
     ApprovalStatus.EXECUTING: {
         ApprovalStatus.COMPLETED,
         ApprovalStatus.FAILED,

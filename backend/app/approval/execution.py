@@ -294,10 +294,16 @@ class ExecutionCoordinator:
         status = approval.status
         if status == ApprovalStatus.APPROVED:
             if approval.expires_at is not None and approval.expires_at <= timestamp:
+                await self._persist_expiry(
+                    approval.id,
+                    timestamp=timestamp,
+                    actor=actor,
+                    details=details,
+                )
                 raise ApprovalExpiredError(
                     "Approval request has expired",
                     approval.id,
-                    status.value,
+                    ApprovalStatus.EXPIRED.value,
                 )
             return
         if status == ApprovalStatus.EXECUTING:
@@ -317,10 +323,10 @@ class ExecutionCoordinator:
             and approval.expires_at is not None
             and approval.expires_at <= timestamp
         ):
-            await self._approvals.expire(
+            await self._persist_expiry(
                 approval.id,
+                timestamp=timestamp,
                 actor=actor,
-                now=timestamp,
                 details=details,
             )
             raise ApprovalExpiredError(
@@ -329,6 +335,26 @@ class ExecutionCoordinator:
                 ApprovalStatus.EXPIRED.value,
             )
         ensure_valid_transition(status, ApprovalStatus.EXECUTING)
+
+    async def _persist_expiry(
+        self,
+        approval_id: str,
+        *,
+        timestamp: datetime,
+        actor: str | None,
+        details: Mapping[str, Any] | None,
+    ) -> None:
+        """Atomically persist expiry, tolerating a concurrent expiry winner."""
+        try:
+            await self._approvals.expire(
+                approval_id,
+                actor=actor,
+                now=timestamp,
+                details=details,
+            )
+        except ApprovalExpiredError:
+            # Another caller already persisted the terminal EXPIRED state.
+            return
 
     async def _resolve_tool_for_execution(self, approval: ApprovalRequest) -> BaseTool:
         tool, permission, approval_requirement = resolve_tool_definition(

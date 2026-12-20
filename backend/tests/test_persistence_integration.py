@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from app.approval.models import ApprovalRequest, ApprovalStatus, AuditEvent
-from app.core.exceptions import ApprovalError, ConflictError
+from app.core.exceptions import ApprovalError, ApprovalExpiredError, ConflictError
 from app.database import (
     SCHEMA_VERSION,
     Database,
@@ -231,6 +231,63 @@ class TestConcurrency:
         finally:
             await database.close()
 
+    async def test_concurrent_approved_expiry_and_claim_have_single_winner(
+        self, tmp_path: Path
+    ) -> None:
+        database = await _initialize(tmp_path / "approved-expiry-race.db")
+        try:
+            approvals = ApprovalRepository(database)
+            executions = ExecutionRepository(database)
+            audits = AuditRepository(database)
+            expiry = BASE_TIME + timedelta(minutes=1)
+
+            for index in range(5):
+                approval_id = f"{index + 200:016x}"
+                await approvals.create(_request(approval_id, expires_at=expiry))
+                await approvals.approve(approval_id, actor="reviewer", now=BASE_TIME)
+                results = await _race(
+                    [
+                        approvals.expire(approval_id, actor="sweeper", now=expiry),
+                        executions.claim(
+                            approval_id,
+                            actor="worker",
+                            now=expiry - timedelta(milliseconds=1),
+                        ),
+                    ]
+                )
+                winners = [item for item in results if isinstance(item, ApprovalRequest)]
+                errors = [item for item in results if isinstance(item, BaseException)]
+                assert len(winners) == 1
+                assert len(errors) == 1
+                assert isinstance(errors[0], ApprovalError)
+
+                winner = winners[0]
+                assert winner.status in {ApprovalStatus.EXPIRED, ApprovalStatus.EXECUTING}
+                loaded = await approvals.get_by_id(approval_id)
+                assert loaded is not None and loaded.status == winner.status
+                record = await executions.get_execution(approval_id)
+                events = await audits.get_events_by_approval_id(approval_id)
+                if winner.status == ApprovalStatus.EXPIRED:
+                    assert record is None
+                    assert [event.event_type for event in events] == [
+                        "created",
+                        "approved",
+                        "expired",
+                    ]
+                    assert events[-1].actor == "sweeper"
+                    assert events[-1].previous_status == ApprovalStatus.APPROVED
+                else:
+                    assert record is not None and record.status.value == "executing"
+                    assert [event.event_type for event in events] == [
+                        "created",
+                        "approved",
+                        "execution_claimed",
+                    ]
+                    assert events[-1].actor == "worker"
+                    assert events[-1].previous_status == ApprovalStatus.APPROVED
+        finally:
+            await database.close()
+
     async def test_concurrent_duplicate_create_only_persists_once(self, tmp_path: Path) -> None:
         database = await _initialize(tmp_path / "create-race.db")
         try:
@@ -346,6 +403,54 @@ class TestRollbackAndRestart:
                 "completed",
             ]
             assert [event.actor for event in events] == [None, "reviewer", None, "worker"]
+        finally:
+            await reopened.close()
+
+    async def test_expired_approved_state_survives_close_and_reopen(self, tmp_path: Path) -> None:
+        path = tmp_path / "expired-restart.db"
+        approval_id = "abababababababab"
+        expiry = BASE_TIME + timedelta(minutes=1)
+        database = await _initialize(path)
+        try:
+            approvals = ApprovalRepository(database)
+            await approvals.create(_request(approval_id, expires_at=expiry))
+            await approvals.approve(approval_id, actor="reviewer", now=BASE_TIME)
+            expired = await approvals.expire(
+                approval_id,
+                actor="sweeper",
+                now=expiry + timedelta(seconds=1),
+            )
+            assert expired.status == ApprovalStatus.EXPIRED
+        finally:
+            await database.close()
+
+        reopened = await _initialize(path)
+        try:
+            loaded = await ApprovalRepository(reopened).get_by_id(approval_id)
+            assert loaded is not None
+            assert loaded.status == ApprovalStatus.EXPIRED
+            assert loaded.executed_at is None
+            events = await AuditRepository(reopened).get_events_by_approval_id(approval_id)
+            assert [event.event_type for event in events] == [
+                "created",
+                "approved",
+                "expired",
+            ]
+            assert [event.actor for event in events] == [None, "reviewer", "sweeper"]
+            with pytest.raises(ApprovalError):
+                await ExecutionRepository(reopened).claim(
+                    approval_id, now=expiry + timedelta(minutes=1)
+                )
+            with pytest.raises(ApprovalExpiredError):
+                await ApprovalRepository(reopened).expire(
+                    approval_id, now=expiry + timedelta(minutes=2)
+                )
+            repeated_events = await AuditRepository(reopened).get_events_by_approval_id(approval_id)
+            assert [event.event_type for event in repeated_events] == [
+                "created",
+                "approved",
+                "expired",
+            ]
         finally:
             await reopened.close()
 

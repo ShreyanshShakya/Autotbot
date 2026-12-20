@@ -396,7 +396,7 @@ class ApprovalService:
         now: datetime | None = None,
         details: Mapping[str, Any] | None = None,
     ) -> ApprovalRequest:
-        """Transition a due pending request to EXPIRED."""
+        """Transition a due PENDING or APPROVED request to EXPIRED."""
         return await self._approvals.expire(
             approval_id,
             actor=actor,

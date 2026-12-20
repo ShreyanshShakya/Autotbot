@@ -865,6 +865,10 @@ class TestStateMachine:
         """Test APPROVED -> EXECUTING is valid."""
         assert validate_transition(ApprovalStatus.APPROVED, ApprovalStatus.EXECUTING) is True
 
+    def test_approved_to_expired_valid(self) -> None:
+        """Test APPROVED -> EXPIRED is valid."""
+        assert validate_transition(ApprovalStatus.APPROVED, ApprovalStatus.EXPIRED) is True
+
     def test_executing_to_completed_valid(self) -> None:
         """Test EXECUTING -> COMPLETED is valid."""
         assert validate_transition(ApprovalStatus.EXECUTING, ApprovalStatus.COMPLETED) is True

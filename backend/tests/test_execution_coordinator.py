@@ -1152,27 +1152,55 @@ class TestStatusAndExpiryGuards:
         events = await harness.audits.get_events_by_approval_id(created.id)
         assert [event.event_type for event in events] == ["created", "expired"]
 
-    async def test_approved_request_expiring_before_claim_is_not_executed(
+    @pytest.mark.parametrize("lateness", [timedelta(0), timedelta(minutes=5)])
+    async def test_approved_request_expiring_before_claim_is_persisted_expired(
         self,
         database: Database,
+        lateness: timedelta,
     ) -> None:
         harness = _harness(database)
         expiry = BASE_TIME + timedelta(minutes=10)
         approved = await _approved(harness, expires_at=expiry)
-        claim_time = expiry
+        claim_time = expiry + lateness
 
         with pytest.raises(ApprovalExpiredError, match="has expired") as exc:
-            await harness.coordinator.execute(approved.id, now=claim_time)
+            await harness.coordinator.execute(
+                approved.id,
+                actor="worker-1",
+                now=claim_time,
+                details={"api_key": "expiry-secret"},
+            )
 
-        assert exc.value.current_status == ApprovalStatus.APPROVED.value
+        assert exc.value.current_status == ApprovalStatus.EXPIRED.value
         assert harness.tool.invocations == 0
         loaded = await harness.approvals.get_by_id(approved.id)
         assert loaded is not None
-        assert loaded.status == ApprovalStatus.APPROVED
+        assert loaded.status == ApprovalStatus.EXPIRED
         assert loaded.executed_at is None
+        assert loaded.updated_at == claim_time
         assert await harness.executions.get_execution(approved.id) is None
         events = await harness.audits.get_events_by_approval_id(approved.id)
-        assert [event.event_type for event in events] == ["created", "approved"]
+        assert [event.event_type for event in events] == ["created", "approved", "expired"]
+        assert events[-1].actor == "worker-1"
+        assert events[-1].previous_status == ApprovalStatus.APPROVED
+        assert events[-1].new_status == ApprovalStatus.EXPIRED
+        assert events[-1].details == {
+            "tool_name": "write_note",
+            "api_key": "[REDACTED]",
+        }
+
+        with pytest.raises(ApprovalExpiredError, match="already expired"):
+            await harness.coordinator.execute(
+                approved.id,
+                now=claim_time + timedelta(minutes=1),
+            )
+        assert harness.tool.invocations == 0
+        repeated_events = await harness.audits.get_events_by_approval_id(approved.id)
+        assert [event.event_type for event in repeated_events] == [
+            "created",
+            "approved",
+            "expired",
+        ]
 
     async def test_executing_request_conflicts_without_reinvoking_tool(
         self,

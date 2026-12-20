@@ -295,28 +295,35 @@ class ApprovalRepository(BaseRepository):
         now: datetime | None = None,
         details: Mapping[str, Any] | None = None,
     ) -> ApprovalRequest:
-        """Transition PENDING to EXPIRED only when the expiry time has passed."""
+        """Atomically transition a due PENDING or APPROVED request to EXPIRED.
+
+        The status update and its ``expired`` audit event commit in the same
+        ``BEGIN IMMEDIATE`` transaction. Repeated calls on an already expired
+        request raise ``ApprovalExpiredError`` without changing state or adding
+        an audit event.
+        """
         timestamp = _normalize_now(now)
+        timestamp_text = serialize_timestamp(timestamp)
         async with self._database.transaction(immediate=True) as connection:
             row = await fetch_approval_row(connection, approval_id)
             if row is None:
                 raise ApprovalNotFoundError(approval_id)
             current = row_to_approval_request(row)
-            if current.status != ApprovalStatus.PENDING:
-                if current.status == ApprovalStatus.EXPIRED:
-                    raise ApprovalExpiredError(
-                        "Approval request is already expired",
-                        approval_id,
-                        current.status.value,
-                    )
+            if current.status == ApprovalStatus.EXPIRED:
+                raise ApprovalExpiredError(
+                    "Approval request is already expired",
+                    approval_id,
+                    current.status.value,
+                )
+            if current.status not in {ApprovalStatus.PENDING, ApprovalStatus.APPROVED}:
                 ensure_valid_transition(current.status, ApprovalStatus.EXPIRED)
-            ensure_valid_transition(current.status, ApprovalStatus.EXPIRED)
             if current.expires_at is None or current.expires_at > timestamp:
                 raise ConflictError(
                     "Approval request is not yet expired",
                     approval_id,
                     current.status.value,
                 )
+            ensure_valid_transition(current.status, ApprovalStatus.EXPIRED)
             cursor = await connection.execute(
                 """
                 UPDATE approval_requests
@@ -329,8 +336,8 @@ class ApprovalRepository(BaseRepository):
                     ExecutionStatus.EXPIRED.value,
                     serialize_timestamp(max(timestamp, current.updated_at)),
                     approval_id,
-                    ApprovalStatus.PENDING.value,
-                    serialize_timestamp(timestamp),
+                    current.status.value,
+                    timestamp_text,
                 ),
             )
             if cursor.rowcount != 1:
@@ -350,7 +357,7 @@ class ApprovalRepository(BaseRepository):
                     ),
                 ),
                 actor=actor,
-                previous_status=ApprovalStatus.PENDING,
+                previous_status=current.status,
                 new_status=ApprovalStatus.EXPIRED,
             )
             updated = await fetch_approval_row(connection, approval_id)

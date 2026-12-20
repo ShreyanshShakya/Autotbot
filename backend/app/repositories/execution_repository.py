@@ -135,6 +135,12 @@ class ExecutionRepository(BaseRepository):
                     approval_id,
                     current.status.value,
                 )
+            if current.status == ApprovalStatus.EXPIRED:
+                raise ApprovalExpiredError(
+                    "Approval request is already expired",
+                    approval_id,
+                    current.status.value,
+                )
             if current.expires_at is not None and current.expires_at <= timestamp:
                 raise ApprovalExpiredError(
                     "Approval request has expired",
