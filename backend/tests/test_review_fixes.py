@@ -1931,8 +1931,9 @@ class TestExistingGuarantees:
             LLMResponse(content="Blocked", tool_calls=None, finish_reason="stop"),
         ]
         result = await orchestrator.execute("Test")
-        assert result.tool_executions[0].success is False
-        assert result.tool_executions[0].requires_approval is True
+        # create_note requires approval; not executed directly
+        assert len(result.tool_executions) == 0
+        assert len(result.pending_actions) == 1
 
     @pytest.mark.asyncio
     async def test_admin_tool_remains_blocked(
@@ -1993,8 +1994,9 @@ class TestExistingGuarantees:
             LLMResponse(content="Blocked", tool_calls=None, finish_reason="stop"),
         ]
         result = await orch.execute("Test")
-        assert result.tool_executions[0].success is False
-        assert result.tool_executions[0].requires_approval is True
+        # admin_tool requires approval; not executed directly
+        assert len(result.tool_executions) == 0
+        assert len(result.pending_actions) == 1
 
     @pytest.mark.asyncio
     async def test_llm_output_cannot_grant_permission(
@@ -2019,8 +2021,9 @@ class TestExistingGuarantees:
             LLMResponse(content="Created", tool_calls=None, finish_reason="stop"),
         ]
         result = await orchestrator.execute("Test")
-        assert result.tool_executions[0].success is False
-        assert result.tool_executions[0].requires_approval is True
+        # create_note requires approval; not executed directly
+        assert len(result.tool_executions) == 0
+        assert len(result.pending_actions) == 1
 
     @pytest.mark.asyncio
     async def test_tool_output_cannot_grant_approval(
@@ -2056,8 +2059,11 @@ class TestExistingGuarantees:
             LLMResponse(content="Done", tool_calls=None, finish_reason="stop"),
         ]
         result = await orchestrator.execute("Test")
-        assert result.tool_executions[1].success is False
-        assert result.tool_executions[1].requires_approval is True
+        # calculate executes; create_note requires approval (not executed directly)
+        assert len(result.tool_executions) == 1
+        assert result.tool_executions[0].success is True
+        assert len(result.pending_actions) == 1
+        assert result.pending_actions[0].tool_name == "create_note"
 
     @pytest.mark.asyncio
     async def test_unknown_tool_cannot_execute(

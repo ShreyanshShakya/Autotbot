@@ -35,6 +35,10 @@ class PendingAction(BaseModel):
     permission: str = Field(description="Permission level of the tool")
     approval_requirement: str = Field(description="Approval requirement")
     reason: str = Field(description="Reason why approval is needed")
+    approval_id: str | None = Field(
+        default=None,
+        description="Persisted approval request identifier, if created",
+    )
 
 
 class AgentResult(BaseModel):

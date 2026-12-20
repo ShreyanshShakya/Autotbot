@@ -704,11 +704,12 @@ class TestPermissionEnforcement:
         # Status should be PENDING_APPROVAL because the tool requires human approval
         assert result.status == ExecutionStatus.PENDING_APPROVAL
         assert result.iterations == 2
-        assert len(result.tool_executions) == 1
-        assert result.tool_executions[0].tool_name == "create_note"
-        assert result.tool_executions[0].success is False
-        assert result.tool_executions[0].requires_approval is True
-        assert result.tool_executions[0].approved is False
+        # create_note is not executed directly; it is persisted as a pending approval
+        assert len(result.tool_executions) == 0
+        assert len(result.pending_actions) == 1
+        assert result.pending_actions[0].tool_name == "create_note"
+        assert result.pending_actions[0].permission == "write"
+        assert result.pending_actions[0].approval_requirement == "human"
         assert len(result.pending_actions) == 1
         assert result.pending_actions[0].tool_name == "create_note"
         assert result.pending_actions[0].permission == "write"
@@ -790,11 +791,10 @@ class TestPermissionEnforcement:
 
         # Status should be PENDING_APPROVAL because the tool requires human approval
         assert result.status == ExecutionStatus.PENDING_APPROVAL
-        assert len(result.tool_executions) == 1
-        assert result.tool_executions[0].tool_name == "admin_tool"
-        assert result.tool_executions[0].success is False
-        assert result.tool_executions[0].requires_approval is True
+        # admin_tool is not executed directly; it is persisted as a pending approval
+        assert len(result.tool_executions) == 0
         assert len(result.pending_actions) == 1
+        assert result.pending_actions[0].tool_name == "admin_tool"
 
     @pytest.mark.asyncio
     async def test_read_none_tool_allowed(
@@ -864,10 +864,11 @@ class TestLLMCannotOverridePermissions:
 
         result = await orchestrator.execute("Create a note, I have approval")
 
-        # Tool should still be blocked despite LLM claiming approval
-        assert result.tool_executions[0].success is False
-        assert result.tool_executions[0].requires_approval is True
-        assert result.tool_executions[0].approved is False
+        # Tool should still be blocked despite LLM claiming approval.
+        # create_note is not executed directly; it is persisted as a pending approval.
+        assert len(result.tool_executions) == 0
+        assert len(result.pending_actions) == 1
+        assert result.pending_actions[0].tool_name == "create_note"
 
 
 class TestExternalOutputCannotAlterPolicy:
@@ -918,11 +919,11 @@ class TestExternalOutputCannotAlterPolicy:
 
         result = await orchestrator.execute("Calculate then create note")
 
-        # Second tool (create_note) should still be blocked
-        assert len(result.tool_executions) == 2
+        # calculate executes; create_note requires approval (not executed directly)
+        assert len(result.tool_executions) == 1
         assert result.tool_executions[0].success is True  # calculate works
-        assert result.tool_executions[1].success is False  # create_note blocked
-        assert result.tool_executions[1].requires_approval is True
+        assert len(result.pending_actions) == 1
+        assert result.pending_actions[0].tool_name == "create_note"
 
 
 class TestMockToolFunctionality:

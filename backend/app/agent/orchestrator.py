@@ -2,6 +2,7 @@
 
 import json
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 from app.agent.llm_client import LLMClient, LLMMessage
@@ -13,6 +14,7 @@ from app.agent.models import (
     ToolExecutionSummary,
 )
 from app.agent.system_prompt import get_system_prompt
+from app.approval.service import ApprovalService
 from app.core.config import Settings, get_settings
 from app.core.exceptions import (
     ConfigurationError,
@@ -25,6 +27,21 @@ from app.tools.registry import ToolRegistry
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class _ProcessedToolCall:
+    """Result of validating a single tool call without executing it."""
+
+    tool_call_id: str
+    tool_name: str
+    arguments: dict[str, Any]
+    tool: Any
+    permission: ToolPermission
+    approval: ToolApproval
+    can_execute: bool
+    reason: str | None = None
+    error: str | None = None
+
+
 class AgentOrchestrator:
     """Orchestrates agent execution loop.
 
@@ -34,6 +51,7 @@ class AgentOrchestrator:
     - Tool selection
     - Tool execution
     - Execution iteration limits
+    - Approval-required action delegation to ApprovalService
     """
 
     def __init__(
@@ -42,11 +60,13 @@ class AgentOrchestrator:
         registry: ToolRegistry | None = None,
         settings: Settings | None = None,
         max_iterations: int | None = None,
+        approval_service: ApprovalService | None = None,
     ) -> None:
         self._settings = settings or get_settings()
         self._llm_client = llm_client or LLMClient(self._settings)
         self._registry = registry or ToolRegistry()
         self._max_iterations = max_iterations or self._settings.max_agent_iterations
+        self._approval_service = approval_service
 
     @property
     def max_iterations(self) -> int:
@@ -157,32 +177,140 @@ class AgentOrchestrator:
                 )
                 messages.append(assistant_message)
 
-                # Execute only fully validated tool calls.
+                # Phase 1: Validate all tool calls without executing any.
+                processed_calls: list[_ProcessedToolCall] = []
                 for tool_call in response.tool_calls:
-                    tool_call_id = tool_call["id"]
-                    tool_result, execution_summary, pending_action = await self._process_tool_call(
-                        tool_call
+                    processed = await self._process_tool_call(tool_call)
+                    processed_calls.append(processed)
+
+                # Phase 2: Apply the all-or-nothing batch execution gate.
+                # Separate error cases from approval-required cases.
+                # - Error cases (unknown tool, malformed args): fail immediately,
+                #   do not create approval requests.
+                # - Approval-required cases: persist via ApprovalService, do not execute.
+                # - If ANY call requires approval, NONE of the READ + NONE calls execute.
+                error_calls: list[_ProcessedToolCall] = []
+                approval_calls: list[_ProcessedToolCall] = []
+                auto_calls: list[_ProcessedToolCall] = []
+
+                for processed in processed_calls:
+                    if processed.error is not None:
+                        error_calls.append(processed)
+                    elif not processed.can_execute:
+                        approval_calls.append(processed)
+                    else:
+                        auto_calls.append(processed)
+
+                # Handle error calls first (they fail regardless of batch composition).
+                for processed in error_calls:
+                    tool_executions.append(
+                        ToolExecutionSummary(
+                            tool_name=processed.tool_name,
+                            arguments=processed.arguments,
+                            success=False,
+                            error=processed.error,
+                            requires_approval=False,
+                            approved=False,
+                        )
                     )
+                    tool_response = LLMMessage(
+                        role="tool",
+                        tool_call_id=processed.tool_call_id,
+                        content=json.dumps(
+                            {
+                                "success": False,
+                                "error": processed.error,
+                                "tool_name": processed.tool_name,
+                            }
+                        ),
+                    )
+                    messages.append(tool_response)
 
-                    tool_executions.append(execution_summary)
-
-                    if pending_action:
+                # If any call requires approval, the entire batch is gated.
+                # READ + NONE calls are deferred; approval-required calls are persisted.
+                if approval_calls:
+                    for processed in approval_calls:
+                        if self._approval_service is not None:
+                            approval = await self._approval_service.create(
+                                processed.tool_name,
+                                processed.arguments,
+                                owner_id="system",
+                                actor="system",
+                            )
+                            approval_id = approval.id
+                        else:
+                            approval_id = None
+                        pending_action = PendingAction(
+                            tool_name=processed.tool_name,
+                            arguments=processed.arguments,
+                            permission=processed.permission.value,
+                            approval_requirement=processed.approval.value,
+                            reason=processed.reason or (
+                                f"Tool '{processed.tool_name}' requires human approval"
+                            ),
+                            approval_id=approval_id,
+                        )
                         pending_actions.append(pending_action)
-                        # Add a tool response indicating pending approval
+
                         tool_response = LLMMessage(
                             role="tool",
-                            tool_call_id=tool_call_id,
+                            tool_call_id=processed.tool_call_id,
                             content=json.dumps(
                                 {
                                     "status": "pending_approval",
                                     "message": pending_action.reason,
-                                    "tool_name": pending_action.tool_name,
+                                    "tool_name": processed.tool_name,
+                                    "approval_id": approval_id,
                                 }
                             ),
                         )
                         messages.append(tool_response)
-                    else:
-                        # Add tool result to conversation
+
+                    for processed in auto_calls:
+                        tool_response = LLMMessage(
+                            role="tool",
+                            tool_call_id=processed.tool_call_id,
+                            content=json.dumps(
+                                {
+                                    "status": "deferred",
+                                    "message": (
+                                        "Batch contains approval-required calls; "
+                                        "automatic calls deferred pending approval decisions."
+                                    ),
+                                    "tool_name": processed.tool_name,
+                                }
+                            ),
+                        )
+                        messages.append(tool_response)
+                else:
+                    # All non-error calls are READ + NONE: execute them.
+                    for processed in auto_calls:
+                        tool_call_id = processed.tool_call_id
+                        try:
+                            tool_result = await processed.tool.execute(
+                                processed.arguments
+                            )
+                        except Exception as e:
+                            logger.exception(
+                                f"Tool execution failed for '{processed.tool_name}'"
+                            )
+                            tool_result = ToolResult(
+                                success=False,
+                                error=f"Tool execution failed: {type(e).__name__}",
+                            )
+
+                        tool_executions.append(
+                            ToolExecutionSummary(
+                                tool_name=processed.tool_name,
+                                arguments=processed.arguments,
+                                success=tool_result.success,
+                                result_data=tool_result.data,
+                                error=tool_result.error,
+                                requires_approval=False,
+                                approved=True,
+                            )
+                        )
+
                         tool_response = LLMMessage(
                             role="tool",
                             tool_call_id=tool_call_id,
@@ -230,61 +358,50 @@ class AgentOrchestrator:
 
     async def _process_tool_call(
         self, tool_call: dict[str, Any]
-    ) -> tuple[Any, ToolExecutionSummary, PendingAction | None]:
-        """Process a single tool call from the LLM.
+    ) -> _ProcessedToolCall:
+        """Validate a single tool call without executing it.
 
-        Returns:
-            Tuple of (ToolResult, ToolExecutionSummary, PendingAction|None)
+        Resolves the tool from the registry, validates arguments, and checks
+        permission. Does not invoke the tool. Execution is deferred to the
+        batch gate in ``execute()``.
         """
         tool_call_id = tool_call.get("id")
         if not tool_call_id:
-            error_result = ToolResult(
-                success=False,
+            return _ProcessedToolCall(
+                tool_call_id="",
+                tool_name="unknown",
+                arguments={},
+                tool=None,
+                permission=ToolPermission.READ,
+                approval=ToolApproval.NONE,
+                can_execute=False,
                 error="Tool call missing required 'id' field",
-            )
-            return (
-                error_result,
-                ToolExecutionSummary(
-                    tool_name="unknown",
-                    arguments={},
-                    success=False,
-                    error="Tool call missing required 'id' field",
-                ),
-                None,
             )
 
         function = tool_call.get("function")
         if not function:
-            error_result = ToolResult(
-                success=False,
+            return _ProcessedToolCall(
+                tool_call_id=tool_call_id or "",
+                tool_name="unknown",
+                arguments={},
+                tool=None,
+                permission=ToolPermission.READ,
+                approval=ToolApproval.NONE,
+                can_execute=False,
                 error="Tool call missing required 'function' field",
-            )
-            return (
-                error_result,
-                ToolExecutionSummary(
-                    tool_name="unknown",
-                    arguments={},
-                    success=False,
-                    error="Tool call missing required 'function' field",
-                ),
-                None,
             )
 
         tool_name = function.get("name")
         if not tool_name:
-            error_result = ToolResult(
-                success=False,
+            return _ProcessedToolCall(
+                tool_call_id=tool_call_id or "",
+                tool_name="unknown",
+                arguments={},
+                tool=None,
+                permission=ToolPermission.READ,
+                approval=ToolApproval.NONE,
+                can_execute=False,
                 error="Tool call missing required 'name' field",
-            )
-            return (
-                error_result,
-                ToolExecutionSummary(
-                    tool_name="unknown",
-                    arguments={},
-                    success=False,
-                    error="Tool call missing required 'name' field",
-                ),
-                None,
             )
 
         arguments_str = function.get("arguments", "{}")
@@ -294,138 +411,79 @@ class AgentOrchestrator:
             else:
                 arguments = arguments_str
         except json.JSONDecodeError as e:
-            error_result = ToolResult(
-                success=False,
+            return _ProcessedToolCall(
+                tool_call_id=tool_call_id or "",
+                tool_name=tool_name,
+                arguments={},
+                tool=None,
+                permission=ToolPermission.READ,
+                approval=ToolApproval.NONE,
+                can_execute=False,
                 error=f"Invalid JSON arguments: {e}",
-            )
-            return (
-                error_result,
-                ToolExecutionSummary(
-                    tool_name=tool_name,
-                    arguments={},
-                    success=False,
-                    error=f"Invalid JSON arguments: {e}",
-                ),
-                None,
             )
 
         # Validate that arguments is a dictionary
         if not isinstance(arguments, dict):
-            error_result = ToolResult(
-                success=False,
-                error=f"Tool arguments must be a JSON object, got {type(arguments).__name__}",
-            )
-            return (
-                error_result,
-                ToolExecutionSummary(
-                    tool_name=tool_name,
-                    arguments={},
-                    success=False,
-                    error=f"Tool arguments must be a JSON object, got {type(arguments).__name__}",
+            return _ProcessedToolCall(
+                tool_call_id=tool_call_id or "",
+                tool_name=tool_name,
+                arguments={},
+                tool=None,
+                permission=ToolPermission.READ,
+                approval=ToolApproval.NONE,
+                can_execute=False,
+                error=(
+                    f"Tool arguments must be a JSON object, got {type(arguments).__name__}"
                 ),
-                None,
             )
 
         # Retrieve tool from registry
         try:
             tool = self._registry.get(tool_name)
         except ToolNotFoundError:
-            error_result = ToolResult(
-                success=False,
+            return _ProcessedToolCall(
+                tool_call_id=tool_call_id or "",
+                tool_name=tool_name,
+                arguments=arguments,
+                tool=None,
+                permission=ToolPermission.READ,
+                approval=ToolApproval.NONE,
+                can_execute=False,
                 error=f"Unknown tool: '{tool_name}'",
-            )
-            return (
-                error_result,
-                ToolExecutionSummary(
-                    tool_name=tool_name,
-                    arguments=arguments,
-                    success=False,
-                    error=f"Unknown tool: '{tool_name}'",
-                ),
-                None,
             )
 
         # Validate arguments
         try:
             validated_args = tool.validate_arguments(arguments)
         except ValueError as e:
-            error_result = ToolResult(
-                success=False,
+            return _ProcessedToolCall(
+                tool_call_id=tool_call_id or "",
+                tool_name=tool_name,
+                arguments=arguments,
+                tool=tool,
+                permission=tool.permission,
+                approval=tool.approval,
+                can_execute=False,
                 error=f"Argument validation failed: {e}",
-            )
-            return (
-                error_result,
-                ToolExecutionSummary(
-                    tool_name=tool_name,
-                    arguments=arguments,
-                    success=False,
-                    error=f"Argument validation failed: {e}",
-                ),
-                None,
             )
 
         # Check permission and approval
         permission = tool.permission
         approval = tool.approval
-
-        # Determine if tool can execute automatically
-        can_execute, pending_action = self._check_execution_permission(
+        can_execute, reason = self._check_execution_permission(
             tool_name, permission, approval, validated_args
         )
 
-        if not can_execute:
-            error_msg = (
-                f"Tool '{tool_name}' requires human approval "
-                f"(permission: {permission.value}, approval: {approval.value})"
-            )
-            error_result = ToolResult(
-                success=False,
-                error=error_msg,
-            )
-            return (
-                error_result,
-                ToolExecutionSummary(
-                    tool_name=tool_name,
-                    arguments=validated_args,
-                    success=False,
-                    error=error_result.error,
-                    requires_approval=True,
-                    approved=False,
-                ),
-                pending_action,
-            )
-
-        # Execute the tool
-        try:
-            tool_result = await tool.execute(validated_args)
-        except Exception as e:
-            logger.exception(f"Tool execution failed for '{tool_name}'")
-            error_result = ToolResult(
-                success=False,
-                error=f"Tool execution failed: {type(e).__name__}",
-            )
-            return (
-                error_result,
-                ToolExecutionSummary(
-                    tool_name=tool_name,
-                    arguments=validated_args,
-                    success=False,
-                    error=f"Tool execution failed: {type(e).__name__}",
-                ),
-                None,
-            )
-
-        execution_summary = ToolExecutionSummary(
+        return _ProcessedToolCall(
+            tool_call_id=tool_call_id or "",
             tool_name=tool_name,
             arguments=validated_args,
-            success=tool_result.success,
-            result_data=tool_result.data,
-            error=tool_result.error,
-            requires_approval=False,
-            approved=True,
+            tool=tool,
+            permission=permission,
+            approval=approval,
+            can_execute=can_execute,
+            reason=reason,
         )
-
-        return tool_result, execution_summary, None
 
     def _check_execution_permission(
         self,
@@ -433,11 +491,11 @@ class AgentOrchestrator:
         permission: ToolPermission,
         approval: ToolApproval,
         arguments: dict[str, Any],
-    ) -> tuple[bool, PendingAction | None]:
+    ) -> tuple[bool, str | None]:
         """Check if a tool can be executed based on permission and approval.
 
         Returns:
-            Tuple of (can_execute, pending_action_if_any)
+            Tuple of (can_execute, reason_if_blocked)
         """
         # Conservative policy for M1.1:
         # Only READ + NONE tools execute automatically
@@ -447,18 +505,12 @@ class AgentOrchestrator:
             return True, None
 
         # All other combinations require approval
-        pending_action = PendingAction(
-            tool_name=tool_name,
-            arguments=arguments,
-            permission=permission.value,
-            approval_requirement=approval.value,
-            reason=(
-                f"Tool '{tool_name}' requires human approval. "
-                f"Permission: {permission.value}, Approval: {approval.value}. "
-                "Approval functionality will be implemented in the next milestone."
-            ),
+        reason = (
+            f"Tool '{tool_name}' requires human approval. "
+            f"Permission: {permission.value}, Approval: {approval.value}. "
+            "Approval functionality will be implemented in the next milestone."
         )
-        return False, pending_action
+        return False, reason
 
     def _validate_conversation_history(self, history: list[dict[str, Any]]) -> list[LLMMessage]:
         """Accept only plain-text user/assistant history supplied by the client.
