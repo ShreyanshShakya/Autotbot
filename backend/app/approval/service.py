@@ -240,6 +240,7 @@ class ApprovalService:
         permission: ToolPermission | str | None = None,
         approval_requirement: ToolApproval | str | None = None,
         actor: str | None = None,
+        owner_id: str | None = None,
         expires_at: datetime | None = None,
         now: datetime | None = None,
         details: Mapping[str, Any] | None = None,
@@ -280,6 +281,9 @@ class ApprovalService:
                 {"reason": "approval_not_required"},
             )
 
+        if owner_id is None:
+            owner_id = "__legacy_unassigned__"
+
         validated_arguments = validate_tool_arguments(tool, tool_name, arguments)
         timestamp = normalize_now(now)
         try:
@@ -294,6 +298,7 @@ class ApprovalService:
             request = ApprovalRequest(
                 tool_name=tool_name,
                 arguments=validated_arguments,
+                owner_id=owner_id,
                 created_at=timestamp,
                 updated_at=timestamp,
                 expires_at=normalized_expiry,
@@ -315,14 +320,17 @@ class ApprovalService:
             details=audit_details,
         )
 
-    async def get_by_id(self, approval_id: str) -> ApprovalRequest | None:
+    async def get_by_id(
+        self,
+        approval_id: str,
+        owner_id: str | None = None,
+    ) -> ApprovalRequest | None:
         """Retrieve an approval request, returning None when absent.
 
-        This is intentionally an optional lookup and never raises
-        ``ApprovalNotFoundError`` for a missing record. Callers that must act on
-        an existing request use the mutation operations, which do raise it.
+        When ``owner_id`` is provided, only rows owned by that user are
+        returned, enforcing user isolation.
         """
-        return await self._approvals.get_by_id(approval_id)
+        return await self._approvals.get_by_id(approval_id, owner_id=owner_id)
 
     async def list_pending(
         self,
@@ -331,8 +339,13 @@ class ApprovalService:
         limit: int = 100,
         offset: int = 0,
         actor: str | None = None,
+        owner_id: str | None = None,
     ) -> list[ApprovalRequest]:
-        """Expire due requests and return actionable pending approvals."""
+        """Expire due requests and return actionable pending approvals.
+
+        When ``owner_id`` is provided, only that user's pending approvals are
+        returned, enforcing user isolation.
+        """
         if limit < 1:
             raise ValueError("limit must be positive")
         if offset < 0:
@@ -344,6 +357,7 @@ class ApprovalService:
             include_expired=False,
             limit=limit,
             offset=offset,
+            owner_id=owner_id,
         )
 
     async def approve(
@@ -351,18 +365,20 @@ class ApprovalService:
         approval_id: str,
         *,
         actor: str | None = None,
+        owner_id: str | None = None,
         now: datetime | None = None,
         details: Mapping[str, Any] | None = None,
     ) -> ApprovalRequest:
         """Approve a pending, unexpired request; expire it if already due.
 
         Raises:
-            ApprovalNotFoundError: If no request exists for ``approval_id``.
+            ApprovalNotFoundError: If no request exists for ``approval_id``
+              owned by ``owner_id``.
             ApprovalExpiredError: If the request is already or becomes due.
             InvalidStateTransitionError: If the request is not ``PENDING``.
         """
         timestamp = normalize_now(now)
-        current = await self._approvals.get_by_id(approval_id)
+        current = await self._approvals.get_by_id(approval_id, owner_id=owner_id)
         if current is None:
             raise ApprovalNotFoundError(approval_id)
         await self._expire_if_due(
@@ -370,10 +386,12 @@ class ApprovalService:
             current=current,
             timestamp=timestamp,
             actor=actor,
+            owner_id=owner_id,
             details=details,
         )
         return await self._approvals.approve(
             approval_id,
+            owner_id=owner_id,
             actor=actor,
             now=timestamp,
             details=details,
@@ -384,18 +402,20 @@ class ApprovalService:
         approval_id: str,
         *,
         actor: str | None = None,
+        owner_id: str | None = None,
         now: datetime | None = None,
         details: Mapping[str, Any] | None = None,
     ) -> ApprovalRequest:
         """Reject a pending, unexpired request; expire it if already due.
 
         Raises:
-            ApprovalNotFoundError: If no request exists for ``approval_id``.
+            ApprovalNotFoundError: If no request exists for ``approval_id``
+              owned by ``owner_id``.
             ApprovalExpiredError: If the request is already or becomes due.
             InvalidStateTransitionError: If the request is not ``PENDING``.
         """
         timestamp = normalize_now(now)
-        current = await self._approvals.get_by_id(approval_id)
+        current = await self._approvals.get_by_id(approval_id, owner_id=owner_id)
         if current is None:
             raise ApprovalNotFoundError(approval_id)
         await self._expire_if_due(
@@ -403,10 +423,12 @@ class ApprovalService:
             current=current,
             timestamp=timestamp,
             actor=actor,
+            owner_id=owner_id,
             details=details,
         )
         return await self._approvals.reject(
             approval_id,
+            owner_id=owner_id,
             actor=actor,
             now=timestamp,
             details=details,
@@ -417,13 +439,15 @@ class ApprovalService:
         approval_id: str,
         *,
         actor: str | None = None,
+        owner_id: str | None = None,
         now: datetime | None = None,
         details: Mapping[str, Any] | None = None,
     ) -> ApprovalRequest:
         """Transition a due PENDING or APPROVED request to EXPIRED.
 
         Raises:
-            ApprovalNotFoundError: If no request exists for ``approval_id``.
+            ApprovalNotFoundError: If no request exists for ``approval_id``
+              owned by ``owner_id``.
             ApprovalExpiredError: If the request is already expired.
             ConflictError: If the request has no expiry or is not yet due.
             InvalidStateTransitionError: If the state cannot transition to
@@ -431,6 +455,7 @@ class ApprovalService:
         """
         return await self._approvals.expire(
             approval_id,
+            owner_id=owner_id,
             actor=actor,
             now=normalize_now(now),
             details=details,
@@ -455,6 +480,7 @@ class ApprovalService:
         current: ApprovalRequest,
         timestamp: datetime,
         actor: str | None,
+        owner_id: str | None,
         details: Mapping[str, Any] | None,
     ) -> None:
         if current.status == ApprovalStatus.EXPIRED:
@@ -470,6 +496,7 @@ class ApprovalService:
         ):
             await self._approvals.expire(
                 approval_id,
+                owner_id=owner_id,
                 actor=actor,
                 now=timestamp,
                 details=details,

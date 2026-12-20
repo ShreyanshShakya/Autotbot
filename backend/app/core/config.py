@@ -51,6 +51,24 @@ class Settings(BaseSettings):
         default=5000, ge=0, description="SQLite busy timeout in milliseconds"
     )
 
+    # Authentication Configuration
+    auth_secret_key: str = Field(
+        default="dev-insecure-secret-change-me",
+        description="Secret key for signing JWT access tokens",
+    )
+    auth_algorithm: str = Field(
+        default="HS256", description="JWT signing algorithm"
+    )
+    auth_access_token_expire_minutes: int = Field(
+        default=30, ge=1, description="Access token lifetime in minutes"
+    )
+    auth_issuer: str = Field(
+        default="autobot", description="JWT issuer claim"
+    )
+    auth_audience: str = Field(
+        default="autobot-api", description="JWT audience claim"
+    )
+
     @property
     def is_development(self) -> bool:
         """Check if running in development environment."""
@@ -60,6 +78,11 @@ class Settings(BaseSettings):
     def has_openrouter_credentials(self) -> bool:
         """Check if OpenRouter credentials are configured."""
         return bool(self.openrouter_api_key and self.openrouter_api_key.strip())
+
+    @property
+    def auth_secret_is_insecure(self) -> bool:
+        """Whether the signing secret is the insecure development default."""
+        return self.auth_secret_key == "dev-insecure-secret-change-me"
 
 
 @lru_cache

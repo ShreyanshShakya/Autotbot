@@ -11,7 +11,7 @@ from app.database.exceptions import DatabaseError, DatabaseInitializationError
 from app.database.serialization import serialize_timestamp, utc_now
 from app.database.transaction import transaction
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _CREATE_MIGRATIONS_TABLE = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -20,6 +20,18 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     applied_at TEXT NOT NULL
 )
 """
+
+_LEGACY_UNASSIGNED_OWNER = "__legacy_unassigned__"
+
+_ADD_OWNER_ID_COLUMN = (
+    "ALTER TABLE approval_requests ADD COLUMN owner_id TEXT "
+    f"DEFAULT '{_LEGACY_UNASSIGNED_OWNER}'"
+)
+
+_CREATE_OWNER_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_approval_requests_owner "
+    "ON approval_requests (owner_id)"
+)
 
 _APPROVAL_STATUSES = (
     "'pending', 'approved', 'executing', 'completed', "
@@ -189,9 +201,14 @@ class Migration:
 
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(
-        version=SCHEMA_VERSION,
+        version=1,
         name="initial approval persistence schema",
         statements=_INITIAL_SCHEMA,
+    ),
+    Migration(
+        version=2,
+        name="add owner_id to approval requests",
+        statements=(_ADD_OWNER_ID_COLUMN, _CREATE_OWNER_INDEX),
     ),
 )
 

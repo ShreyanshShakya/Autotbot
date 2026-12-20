@@ -266,6 +266,11 @@ class ApprovalRequest(BaseModel):
         description="Unique approval request identifier (16-char hex)",
     )
     tool_name: str = Field(min_length=1, description="Name of the tool requiring approval")
+    owner_id: str = Field(
+        default="__legacy_unassigned__",
+        min_length=1,
+        description="Authenticated owner identifier for this approval request",
+    )
     arguments: Mapping[str, Any] = Field(
         description="Tool arguments captured at creation; deep-immutable"
     )
@@ -299,6 +304,14 @@ class ApprovalRequest(BaseModel):
         """Reject blank tool names."""
         if not v.strip():
             raise ValueError("tool_name must not be empty or whitespace")
+        return v
+
+    @field_validator("owner_id")
+    @classmethod
+    def _validate_owner_id(cls, v: str) -> str:
+        """Reject blank owner IDs."""
+        if not v.strip():
+            raise ValueError("owner_id must not be empty or whitespace")
         return v
 
     @field_validator("arguments", mode="before")

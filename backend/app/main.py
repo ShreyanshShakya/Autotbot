@@ -9,6 +9,7 @@ from fastapi import FastAPI
 
 from app.api.errors import register_exception_handlers
 from app.api.routes.approvals import router as approvals_router
+from app.api.routes.auth import router as auth_router
 from app.api.routes.health import router as health_router
 from app.approval.execution import ExecutionCoordinator
 from app.approval.service import ApprovalService
@@ -113,6 +114,7 @@ def create_app(
 
     # Register routers
     app.include_router(health_router, prefix="/api/v1")
+    app.include_router(auth_router, prefix="/api/v1")
     app.include_router(approvals_router, prefix="/api/v1")
 
     return app

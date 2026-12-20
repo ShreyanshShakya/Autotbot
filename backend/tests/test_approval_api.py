@@ -252,7 +252,7 @@ class TestApprovalCreateEndpoint:
         assert details["tool_name"] == "create_note"
         assert details["api_key"] == "[REDACTED]"
         assert details["source"] == "api"
-        assert events[0].actor == "requester"
+        assert events[0].actor == "test-user-0000000000000001"
         assert events[0].previous_status is None
         assert events[0].new_status is not None
         assert events[0].new_status.value == "pending"
@@ -347,10 +347,12 @@ class TestApprovalRetrievalEndpoints:
             {"title": "Due", "body": "Expired"},
             now=past,
             expires_at=past + timedelta(seconds=1),
+            owner_id="test-user-0000000000000001",
         )
         current = await approval_app.state.approval_service.create(
             "create_note",
             {"title": "Current", "body": "Pending"},
+            owner_id="test-user-0000000000000001",
         )
 
         response = await approval_async_client.get("/api/v1/approvals/pending")
@@ -474,6 +476,7 @@ class TestApprovalDecisionEndpoints:
             {"title": "Expiring", "body": "Task"},
             now=past,
             expires_at=past + timedelta(seconds=1),
+            owner_id="test-user-0000000000000001",
         )
 
         response = await approval_async_client.post(
@@ -512,6 +515,7 @@ class TestApprovalDecisionEndpoints:
             {"title": "Expiring", "body": "Task"},
             now=past,
             expires_at=past + timedelta(seconds=1),
+            owner_id="test-user-0000000000000001",
         )
 
         response = await approval_async_client.post(f"/api/v1/approvals/{approval.id}/reject")
