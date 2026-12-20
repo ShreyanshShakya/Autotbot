@@ -1,47 +1,100 @@
 """Autobot FastAPI application entry point."""
 
+from __future__ import annotations
+
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.api.errors import register_exception_handlers
+from app.api.routes.approvals import router as approvals_router
 from app.api.routes.health import router as health_router
-from app.core.config import get_settings
+from app.approval.execution import ExecutionCoordinator
+from app.approval.service import ApprovalService
+from app.core.config import Settings, get_settings
+from app.database import Database
+from app.repositories.approval_repository import ApprovalRepository
+from app.repositories.audit_repository import AuditRepository
+from app.repositories.execution_repository import ExecutionRepository
+from app.tools.registry import ToolRegistry, get_registry
+
+
+def _initialize_default_registry(registry: ToolRegistry) -> None:
+    """Populate the default registry with the built-in mock tools."""
+    from app.tools.mock_tools import CalculatorTool, CreateNoteTool, SystemInfoTool
+
+    registry.clear()
+    registry.register(CalculatorTool())
+    registry.register(SystemInfoTool())
+    registry.register(CreateNoteTool())
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """Application lifespan manager."""
-    # Startup
-    settings = get_settings()
+    """Initialize shared approval resources and close the database on shutdown."""
+    settings: Settings = app.state.settings
     print(f"Starting {settings.app_name} v0.1.0")
     print(f"Environment: {settings.app_env}")
     print(f"Debug mode: {settings.debug}")
 
-    # Initialize tool registry and register mock tools
-    from app.tools.mock_tools import CalculatorTool, CreateNoteTool, SystemInfoTool
-    from app.tools.registry import get_registry
-
-    registry = get_registry()
-    registry.clear()  # Clear any existing tools (e.g., from tests)
-    registry.register(CalculatorTool())
-    registry.register(SystemInfoTool())
-    registry.register(CreateNoteTool())
+    configured_registry: ToolRegistry | None = app.state.configured_registry
+    if configured_registry is None:
+        registry = get_registry()
+        _initialize_default_registry(registry)
+    else:
+        registry = configured_registry
+    app.state.tool_registry = registry
     tools = registry.list_tools()
     print(f"Tool registry initialized with {len(tools)} tools: {tools}")
 
-    yield
+    database = Database(
+        settings.database_path,
+        busy_timeout_ms=settings.database_busy_timeout_ms,
+    )
+    app.state.database = database
 
-    # Shutdown
-    print(f"Shutting down {settings.app_name}")
+    try:
+        await database.initialize()
+        approval_repository = ApprovalRepository(database)
+        execution_repository = ExecutionRepository(database)
+        audit_repository = AuditRepository(database)
+        approval_service = ApprovalService(approval_repository, registry)
+        execution_coordinator = ExecutionCoordinator(
+            approval_repository,
+            execution_repository,
+            audit_repository,
+            registry,
+        )
+
+        app.state.approval_repository = approval_repository
+        app.state.execution_repository = execution_repository
+        app.state.audit_repository = audit_repository
+        app.state.approval_service = approval_service
+        app.state.execution_coordinator = execution_coordinator
+
+        yield
+    finally:
+        await database.close()
+        print(f"Shutting down {settings.app_name}")
 
 
-def create_app() -> FastAPI:
-    """Create and configure the FastAPI application."""
-    settings = get_settings()
+def create_app(
+    settings: Settings | None = None,
+    registry: ToolRegistry | None = None,
+) -> FastAPI:
+    """Create and configure the FastAPI application.
+
+    Args:
+        settings: Optional settings instance for deterministic configuration.
+        registry: Optional tool registry. When omitted, startup initializes the
+            global registry with the built-in mock tools; when supplied, the
+            registry is used as-is (useful for tests and custom wiring).
+    """
+    resolved_settings = settings if settings is not None else get_settings()
 
     app = FastAPI(
-        title=settings.app_name,
+        title=resolved_settings.app_name,
         description=(
             "Secure AI Workspace Agent for automating workspace operations "
             "through natural-language instructions"
@@ -52,9 +105,15 @@ def create_app() -> FastAPI:
         openapi_url="/openapi.json",
         lifespan=lifespan,
     )
+    app.state.settings = resolved_settings
+    app.state.configured_registry = registry
+    app.state.tool_registry = None
+
+    register_exception_handlers(app)
 
     # Register routers
     app.include_router(health_router, prefix="/api/v1")
+    app.include_router(approvals_router, prefix="/api/v1")
 
     return app
 
