@@ -29,6 +29,7 @@ class TokenData(BaseModel):
     """Decoded JWT token payload claims."""
 
     user_id: str = Field(min_length=1, description="Subject user identifier")
+    active: bool = Field(default=True, description="Whether the user account is active")
     issuer: str | None = Field(default=None, description="JWT issuer claim")
     audience: str | None = Field(default=None, description="JWT audience claim")
     expires_at: datetime | None = Field(default=None, description="Token expiry timestamp")
@@ -42,6 +43,7 @@ def create_access_token(
     expires_delta: timedelta | None = None,
     issuer: str | None = None,
     audience: str | None = None,
+    active: bool | None = None,
     extra_claims: dict[str, Any] | None = None,
 ) -> str:
     """Create a signed JWT access token for an authenticated user.
@@ -53,6 +55,7 @@ def create_access_token(
         expires_delta: Optional custom token lifetime.
         issuer: Optional issuer claim override.
         audience: Optional audience claim override.
+        active: Optional active status claim.
         extra_claims: Additional claims to include in the token.
 
     Returns:
@@ -68,6 +71,8 @@ def create_access_token(
         "iat": now,
         "exp": expire,
     }
+    if active is not None:
+        payload["active"] = active
     if issuer is not None:
         payload["iss"] = issuer
     if audience is not None:
@@ -132,6 +137,7 @@ def verify_access_token(
 
     return TokenData(
         user_id=user_id,
+        active=decoded.get("active", True),
         issuer=decoded.get("iss"),
         audience=decoded.get("aud"),
         expires_at=expires_at,

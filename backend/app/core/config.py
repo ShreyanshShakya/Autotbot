@@ -91,6 +91,36 @@ def get_settings() -> Settings:
     return Settings()
 
 
+# Known placeholder/insecure secret values that must be rejected.
+# Note: "dev-insecure-secret-change-me" is intentionally NOT here because it is
+# caught by the auth_secret_is_insecure check with a more specific message.
+_INSECURE_SECRET_PLACEHOLDERS = frozenset(
+    {
+        "change-me",
+        "changeme",
+        "change me",
+        "secret",
+        "password",
+        "your-secret-key",
+        "your_secret_key",
+        "replace-me",
+        "replaceme",
+        "replace me",
+        "default-secret",
+        "default_secret",
+        "insecure",
+        "test",
+        "example",
+        "sample",
+        "placeholder",
+        "insert-secret-here",
+        "insert secret here",
+    }
+)
+
+_MIN_SECRET_LENGTH = 32
+
+
 def validate_critical_config(settings: Settings) -> None:
     """Validate critical configuration for features that require it.
 
@@ -99,12 +129,37 @@ def validate_critical_config(settings: Settings) -> None:
 
     Raises:
         ValueError: If critical configuration is missing for enabled features,
-            or if the insecure default signing secret is used in production.
+            or if the signing secret is insecure (default, empty, placeholder,
+            or too short) in production.
     """
-    # Reject the insecure default secret in production environments.
-    if settings.app_env == "production" and settings.auth_secret_is_insecure:
+    secret = settings.auth_secret_key
+
+    # Reject empty secrets.
+    if not secret or not secret.strip():
+        raise ValueError(
+            "AUTH_SECRET_KEY must be set to a non-empty value in production."
+        )
+
+    # Only enforce production-grade secrets when running in production mode.
+    if settings.app_env != "production":
+        return
+
+    if secret in _INSECURE_SECRET_PLACEHOLDERS:
+        raise ValueError(
+            "Refusing to start in production with a placeholder "
+            "auth_secret_key. Set AUTOBOT_AUTH_SECRET_KEY to a strong, "
+            "random value before deploying."
+        )
+
+    if settings.auth_secret_is_insecure:
         raise ValueError(
             "Refusing to start in production with the default insecure "
             "auth_secret_key. Set AUTOBOT_AUTH_SECRET_KEY to a strong, "
             "random value before deploying."
+        )
+
+    if len(secret) < _MIN_SECRET_LENGTH:
+        raise ValueError(
+            f"AUTH_SECRET_KEY must be at least {_MIN_SECRET_LENGTH} "
+            f"characters long in production. Current length: {len(secret)}."
         )

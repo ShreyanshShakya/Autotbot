@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from app.agent.models import PendingAction
 from app.conversation.models import (
     Conversation,
     ConversationMessage,
@@ -22,7 +23,7 @@ from app.database.serialization import (
 from app.repositories.base import BaseRepository
 
 _SELECT_CONVERSATION_COLUMNS = """
-    conversation_id, owner_id, messages_json, status,
+    conversation_id, owner_id, messages_json, deferred_calls_json, status,
     created_at, updated_at, version
 """
 
@@ -37,6 +38,13 @@ def _row_to_conversation(row: sqlite3.Row) -> Conversation:
         for item in messages_raw:
             if isinstance(item, dict):
                 parsed.append(ConversationMessage(**item))
+        deferred_raw = deserialize_json(row["deferred_calls_json"])
+        if not isinstance(deferred_raw, list):
+            raise PersistenceError("Stored deferred calls are not an array")
+        deferred_parsed: list[PendingAction] = []
+        for item in deferred_raw:
+            if isinstance(item, dict):
+                deferred_parsed.append(PendingAction(**item))
         created_at = deserialize_timestamp(row["created_at"])
         updated_at = deserialize_timestamp(row["updated_at"])
         if created_at is None or updated_at is None:
@@ -45,6 +53,7 @@ def _row_to_conversation(row: sqlite3.Row) -> Conversation:
             conversation_id=row["conversation_id"],
             owner_id=row["owner_id"],
             messages=parsed,
+            deferred_calls=deferred_parsed,
             status=ConversationStatus(row["status"]),
             created_at=created_at,
             updated_at=updated_at,
@@ -81,13 +90,14 @@ class ConversationRepository(BaseRepository):
                 await connection.execute(
                     """
                     INSERT INTO conversations (
-                        conversation_id, owner_id, messages_json, status,
-                        created_at, updated_at, version
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        conversation_id, owner_id, messages_json, deferred_calls_json,
+                        status, created_at, updated_at, version
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         cid,
                         owner_id,
+                        serialize_json([]),
                         serialize_json([]),
                         ConversationStatus.ACTIVE.value,
                         now_text,
@@ -193,16 +203,31 @@ class ConversationRepository(BaseRepository):
                     for m in new_messages
                 ]
             )
+            deferred_calls_json = serialize_json(
+                [
+                    {
+                        "tool_name": dc.tool_name,
+                        "arguments": dc.arguments,
+                        "permission": dc.permission,
+                        "approval_requirement": dc.approval_requirement,
+                        "reason": dc.reason,
+                        "approval_id": dc.approval_id,
+                    }
+                    for dc in current.deferred_calls
+                ]
+            )
 
             cursor = await connection.execute(
                 """
                 UPDATE conversations
-                SET messages_json = ?, updated_at = ?, version = version + 1
+                SET messages_json = ?, updated_at = ?, version = version + 1,
+                    deferred_calls_json = ?
                 WHERE conversation_id = ? AND owner_id = ? AND version = ?
                 """,
                 (
                     messages_json,
                     now_text,
+                    deferred_calls_json,
                     conversation_id,
                     owner_id,
                     current.version,
@@ -253,12 +278,26 @@ class ConversationRepository(BaseRepository):
             cursor = await connection.execute(
                 """
                 UPDATE conversations
-                SET status = ?, updated_at = ?, version = version + 1
+                SET status = ?, updated_at = ?, version = version + 1,
+                    deferred_calls_json = ?
                 WHERE conversation_id = ? AND owner_id = ? AND version = ?
                 """,
                 (
                     status.value,
                     now_text,
+                    serialize_json(
+                        [
+                            {
+                                "tool_name": dc.tool_name,
+                                "arguments": dc.arguments,
+                                "permission": dc.permission,
+                                "approval_requirement": dc.approval_requirement,
+                                "reason": dc.reason,
+                                "approval_id": dc.approval_id,
+                            }
+                            for dc in current.deferred_calls
+                        ]
+                    ),
                     conversation_id,
                     owner_id,
                     current.version,

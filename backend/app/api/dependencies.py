@@ -7,6 +7,7 @@ from app.approval.execution import ExecutionCoordinator
 from app.approval.service import ApprovalService
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.idempotency_repository import IdempotencyRepository
+from app.tools.registry import ToolRegistry
 
 
 def get_approval_service(request: Request) -> ApprovalService:
@@ -75,10 +76,23 @@ def get_agent_orchestrator(
     )
 
 
+def get_tool_registry(request: Request) -> ToolRegistry:
+    """Return the application-scoped tool registry.
+
+    Raises:
+        RuntimeError: If the application lifespan has not initialized services.
+    """
+    registry = getattr(request.app.state, "tool_registry", None)
+    if registry is None:
+        raise RuntimeError("Tool registry is not initialized")
+    return registry
+
+
 __all__ = [
     "get_approval_service",
     "get_execution_coordinator",
     "get_conversation_repository",
     "get_idempotency_repository",
     "get_agent_orchestrator",
+    "get_tool_registry",
 ]

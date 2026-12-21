@@ -16,7 +16,7 @@ from jwt import InvalidAudienceError, InvalidIssuerError
 from jwt.exceptions import InvalidSignatureError
 
 from app.api.routes.auth import router as auth_router
-from app.auth.dependency import get_current_user, get_settings
+from app.auth.dependency import get_current_user
 from app.auth.models import User, create_access_token, verify_access_token
 from app.core.config import Settings
 from app.main import create_app
@@ -64,8 +64,11 @@ class TestAuthTokenImpersonation:
     def test_token_issuance_disabled_in_production(self, tmp_path: Any) -> None:
         """In production, the token endpoint must return 403 to prevent
         caller-chosen impersonation."""
-        app = _make_app(tmp_path, app_env="production", auth_secret="strong-prod-secret-key")
-        app.dependency_overrides[get_settings] = lambda: app.state.settings
+        app = _make_app(
+            tmp_path,
+            app_env="production",
+            auth_secret="strong-prod-secret-key-that-is-at-least-32-chars",
+        )
         with TestClient(app, raise_server_exceptions=False) as client:
             resp = client.post(
                 "/api/v1/auth/token",
@@ -229,6 +232,57 @@ class TestTokenValidation:
                 issuer=settings.auth_issuer,
                 audience=settings.auth_audience,
             )
+
+    def test_inactive_user_is_rejected(self, tmp_path: Any) -> None:
+        """An inactive user (active=false) must not be able to authenticate."""
+        from app.auth.models import create_access_token
+
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        # Create a token with active=false
+        inactive_token = create_access_token(
+            user_id="inactive-user",
+            secret_key=settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+            issuer=settings.auth_issuer,
+            audience=settings.auth_audience,
+            active=False,
+        )
+
+        with TestClient(app, raise_server_exceptions=False) as client:
+            resp = client.get(
+                "/api/v1/approvals/pending",
+                headers={"Authorization": f"Bearer {inactive_token}"},
+            )
+            assert resp.status_code == 401
+
+    def test_caller_supplied_user_id_cannot_override_jwt_identity(
+        self, tmp_path: Any) -> None:
+        """A caller cannot override the JWT-embedded user_id via request body."""
+        from app.auth.models import create_access_token
+
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        # Create a token for user-a
+        token = create_access_token(
+            user_id="user-a",
+            secret_key=settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+            issuer=settings.auth_issuer,
+            audience=settings.auth_audience,
+        )
+
+        with TestClient(app, raise_server_exceptions=False) as client:
+            # Attempt to use user-b's ID in the request body/headers
+            resp = client.get(
+                "/api/v1/approvals/pending",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-User-Id": "user-b",  # Caller attempts to impersonate user-b
+                },
+            )
+            # The JWT identity (user-a) should be used, not the caller-supplied user-b
+            assert resp.status_code == 200
 
 
 class TestCrossUserAccess:

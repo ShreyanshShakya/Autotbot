@@ -117,6 +117,7 @@ class AgentOrchestrator:
 
         tool_executions: list[ToolExecutionSummary] = []
         pending_actions: list[PendingAction] = []
+        deferred_calls: list[PendingAction] = []
         iterations = 0
 
         try:
@@ -146,6 +147,7 @@ class AgentOrchestrator:
                         iterations=iterations,
                         tool_executions=tool_executions,
                         pending_actions=pending_actions,
+                        deferred_calls=deferred_calls,
                         conversation_history=self._messages_to_history(messages),
                     )
 
@@ -167,6 +169,7 @@ class AgentOrchestrator:
                         iterations=iterations,
                         tool_executions=tool_executions,
                         pending_actions=pending_actions,
+                        deferred_calls=deferred_calls,
                         conversation_history=self._messages_to_history(messages),
                         error=batch_error,
                     )
@@ -246,9 +249,8 @@ class AgentOrchestrator:
                             arguments=processed.arguments,
                             permission=processed.permission.value,
                             approval_requirement=processed.approval.value,
-                            reason=processed.reason or (
-                                f"Tool '{processed.tool_name}' requires human approval"
-                            ),
+                            reason=processed.reason
+                            or (f"Tool '{processed.tool_name}' requires human approval"),
                             approval_id=approval_id,
                         )
                         pending_actions.append(pending_action)
@@ -268,6 +270,16 @@ class AgentOrchestrator:
                         messages.append(tool_response)
 
                     for processed in auto_calls:
+                        deferred_call = PendingAction(
+                            tool_name=processed.tool_name,
+                            arguments=processed.arguments,
+                            permission=processed.permission.value,
+                            approval_requirement=processed.approval.value,
+                            reason=("Deferred due to approval-required calls in batch"),
+                            approval_id=None,
+                        )
+                        deferred_calls.append(deferred_call)
+
                         tool_response = LLMMessage(
                             role="tool",
                             tool_call_id=processed.tool_call_id,
@@ -288,13 +300,9 @@ class AgentOrchestrator:
                     for processed in auto_calls:
                         tool_call_id = processed.tool_call_id
                         try:
-                            tool_result = await processed.tool.execute(
-                                processed.arguments
-                            )
+                            tool_result = await processed.tool.execute(processed.arguments)
                         except Exception as e:
-                            logger.exception(
-                                f"Tool execution failed for '{processed.tool_name}'"
-                            )
+                            logger.exception(f"Tool execution failed for '{processed.tool_name}'")
                             tool_result = ToolResult(
                                 success=False,
                                 error=f"Tool execution failed: {type(e).__name__}",
@@ -338,6 +346,7 @@ class AgentOrchestrator:
                 iterations=iterations,
                 tool_executions=tool_executions,
                 pending_actions=pending_actions,
+                deferred_calls=deferred_calls,
                 conversation_history=self._messages_to_history(messages),
             )
 
@@ -357,9 +366,7 @@ class AgentOrchestrator:
                 details={"iterations": iterations, "error_type": type(e).__name__},
             ) from e
 
-    async def _process_tool_call(
-        self, tool_call: dict[str, Any]
-    ) -> _ProcessedToolCall:
+    async def _process_tool_call(self, tool_call: dict[str, Any]) -> _ProcessedToolCall:
         """Validate a single tool call without executing it.
 
         Resolves the tool from the registry, validates arguments, and checks
@@ -433,9 +440,7 @@ class AgentOrchestrator:
                 permission=ToolPermission.READ,
                 approval=ToolApproval.NONE,
                 can_execute=False,
-                error=(
-                    f"Tool arguments must be a JSON object, got {type(arguments).__name__}"
-                ),
+                error=(f"Tool arguments must be a JSON object, got {type(arguments).__name__}"),
             )
 
         # Retrieve tool from registry

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, status
 
+from app.agent.models import PendingAction
 from app.agent.orchestrator import AgentOrchestrator
 from app.api.dependencies import (
     get_agent_orchestrator,
@@ -13,6 +16,7 @@ from app.api.dependencies import (
     get_conversation_repository,
     get_execution_coordinator,
     get_idempotency_repository,
+    get_tool_registry,
 )
 from app.api.schemas import ErrorResponse
 from app.approval.execution import ExecutionCoordinator
@@ -25,6 +29,10 @@ from app.repositories.idempotency_repository import (
     IdempotencyRepository,
     compute_request_hash,
 )
+from app.tools.base import ToolApproval, ToolPermission
+from app.tools.registry import ToolRegistry
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -65,20 +73,55 @@ async def chat(
     current_user: Annotated[User, Depends(get_current_user)],
     settings: Annotated[Settings, Depends(get_settings)],
     approval_service: Annotated[ApprovalService, Depends(get_approval_service)],
-    execution_coordinator: Annotated[
-        ExecutionCoordinator, Depends(get_execution_coordinator)
-    ],
+    execution_coordinator: Annotated[ExecutionCoordinator, Depends(get_execution_coordinator)],
     conversation_repository: Annotated[
         ConversationRepository, Depends(get_conversation_repository)
     ],
-    idempotency_repository: Annotated[
-        IdempotencyRepository, Depends(get_idempotency_repository)
-    ],
+    idempotency_repository: Annotated[IdempotencyRepository, Depends(get_idempotency_repository)],
     orchestrator: Annotated[AgentOrchestrator, Depends(get_agent_orchestrator)],
+    tool_registry: Annotated[ToolRegistry, Depends(get_tool_registry)],
     body: Annotated[dict[str, Any], Body(embed=False)],
     idempotency_key: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
-    """Send a chat message and receive an orchestrated response."""
+    """Handle chat request with full error handling."""
+    try:
+        return await _chat_handler(
+            current_user=current_user,
+            settings=settings,
+            approval_service=approval_service,
+            execution_coordinator=execution_coordinator,
+            conversation_repository=conversation_repository,
+            idempotency_repository=idempotency_repository,
+            orchestrator=orchestrator,
+            tool_registry=tool_registry,
+            body=body,
+            idempotency_key=idempotency_key,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Unhandled error in chat endpoint: %s", str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+
+
+async def _chat_handler(
+    *,
+    current_user: Annotated[User, Depends(get_current_user)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    approval_service: Annotated[ApprovalService, Depends(get_approval_service)],
+    execution_coordinator: Annotated[ExecutionCoordinator, Depends(get_execution_coordinator)],
+    conversation_repository: Annotated[
+        ConversationRepository, Depends(get_conversation_repository)
+    ],
+    idempotency_repository: Annotated[IdempotencyRepository, Depends(get_idempotency_repository)],
+    orchestrator: Annotated[AgentOrchestrator, Depends(get_agent_orchestrator)],
+    tool_registry: Annotated[ToolRegistry, Depends(get_tool_registry)],
+    body: Annotated[dict[str, Any], Body(embed=False)],
+    idempotency_key: Annotated[str | None, Header()] = None,
+) -> dict[str, Any]:
     message = body.get("message")
     if not isinstance(message, str) or not message.strip():
         raise HTTPException(
@@ -123,6 +166,53 @@ async def chat(
         content=message,
         expected_version=conversation.version,
     )
+
+    # Auto-execute deferred READ + NONE calls from previous interrupted batches.
+    # These are safe to execute without approval since they require no human gate.
+    if conversation.deferred_calls:
+        remaining_deferred: list[PendingAction] = []
+        for deferred_call in conversation.deferred_calls:
+            tool_call_name = deferred_call.tool_name
+            tool = tool_registry.get(tool_call_name)
+            if tool is None:
+                # Tool no longer registered; keep as deferred for retry later.
+                remaining_deferred.append(deferred_call)
+                continue
+            if tool.permission == ToolPermission.READ and tool.approval == ToolApproval.NONE:
+                try:
+                    tool_result = await tool.execute(deferred_call.arguments)
+                    # Append successful tool result as a tool message.
+                    conversation = await conversation_repository.append_message(
+                        conversation_id=conversation_id,
+                        owner_id=current_user.user_id,
+                        role="tool",
+                        tool_call_id=deferred_call.approval_id or deferred_call.tool_name,
+                        content=json.dumps(
+                            {
+                                "success": tool_result.success,
+                                "data": tool_result.data,
+                                "error": tool_result.error,
+                                "tool_name": deferred_call.tool_name,
+                                "deferred_executed": True,
+                            }
+                        ),
+                        expected_version=conversation.version,
+                    )
+                except Exception:
+                    logger.exception(f"Deferred execution failed for '{deferred_call.tool_name}'")
+                    # Keep as deferred for retry on next request.
+                    remaining_deferred.append(deferred_call)
+            else:
+                # Not a READ + NONE tool; keep deferred.
+                remaining_deferred.append(deferred_call)
+
+        conversation.deferred_calls = remaining_deferred
+        conversation = await conversation_repository.update_status(
+            conversation_id=conversation_id,
+            owner_id=current_user.user_id,
+            status=conversation.status,
+            expected_version=conversation.version,
+        )
 
     # Build conversation history for the orchestrator.
     conversation_history = [

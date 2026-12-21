@@ -9,7 +9,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.auth.models import User, create_access_token, verify_access_token
-from app.core.config import Settings, get_settings
+from app.core.config import Settings
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -28,14 +28,12 @@ class AuthenticationError(HTTPException):
 def get_current_user(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
-    settings: Annotated[Settings, Depends(get_settings)],
 ) -> User:
     """Extract and verify the authenticated user from a bearer token.
 
     Args:
         request: The incoming HTTP request.
         credentials: Parsed ``Authorization: Bearer <token>`` credentials.
-        settings: Application settings (injected via dependency).
 
     Returns:
         The authenticated :class:`User`.
@@ -47,6 +45,7 @@ def get_current_user(
     if credentials is None or not credentials.credentials:
         raise AuthenticationError("Missing authentication credentials")
 
+    settings = request.app.state.settings
     try:
         token_data = verify_access_token(
             token=credentials.credentials,
@@ -63,7 +62,7 @@ def get_current_user(
     if not token_data.user_id:
         raise AuthenticationError("Token missing user identity")
 
-    user = User(user_id=token_data.user_id, active=True)
+    user = User(user_id=token_data.user_id, active=token_data.active)
     if not user.is_active():
         raise AuthenticationError("User account is inactive")
 

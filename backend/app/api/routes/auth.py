@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 
 from app.api.schemas import ErrorResponse
 from app.auth.dependency import create_user_access_token, get_current_user
@@ -37,6 +37,7 @@ _TOKEN_RESPONSE: dict[str, Any] = {
     },
 )
 async def issue_token(
+    request: Request,
     user_id: Annotated[
         str,
         Body(
@@ -45,7 +46,6 @@ async def issue_token(
             description="Authenticated user identifier",
         ),
     ],
-    settings: Annotated[Settings, Depends(get_settings)],
 ) -> dict[str, Any]:
     """Issue a JWT access token for a user.
 
@@ -53,6 +53,7 @@ async def issue_token(
     In production, this endpoint returns 403 to prevent impersonation
     through caller-supplied user IDs.
     """
+    settings = request.app.state.settings
     if settings.app_env != "development":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

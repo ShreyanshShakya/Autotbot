@@ -53,6 +53,10 @@ class AgentResult(BaseModel):
     pending_actions: list[PendingAction] = Field(
         default_factory=list, description="Actions requiring approval"
     )
+    deferred_calls: list[PendingAction] = Field(
+        default_factory=list,
+        description="READ + NONE calls deferred due to approval-required calls in batch",
+    )
     conversation_history: list[dict[str, Any]] = Field(
         default_factory=list, description="Conversation history for continuation"
     )

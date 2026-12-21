@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     conversation_id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
     messages_json TEXT NOT NULL DEFAULT '[]',
+    deferred_calls_json TEXT NOT NULL DEFAULT '[]',
     status TEXT NOT NULL DEFAULT 'active',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,

@@ -7,6 +7,7 @@ from enum import StrEnum
 from typing import Any
 from uuid import uuid4
 
+from app.agent.models import PendingAction
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -53,6 +54,10 @@ class Conversation(BaseModel):
     messages: list[ConversationMessage] = Field(
         default_factory=list,
         description="Conversation message history",
+    )
+    deferred_calls: list[PendingAction] = Field(
+        default_factory=list,
+        description="Deferred tool calls awaiting approval decisions",
     )
     status: ConversationStatus = Field(
         default=ConversationStatus.ACTIVE, description="Conversation lifecycle state"
@@ -107,3 +112,5 @@ __all__ = [
     "ConversationMessage",
     "ConversationStatus",
 ]
+
+Conversation.model_rebuild()
