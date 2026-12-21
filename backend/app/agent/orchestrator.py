@@ -4,6 +4,7 @@ import json
 import logging
 from dataclasses import dataclass
 from typing import Any
+from uuid import uuid4
 
 from app.agent.llm_client import LLMClient, LLMMessage
 from app.agent.models import (
@@ -82,12 +83,17 @@ class AgentOrchestrator:
         user_message: str,
         conversation_history: list[dict[str, Any]] | None = None,
         owner_id: str | None = None,
+        batch_id: str | None = None,
     ) -> AgentResult:
         """Execute an agent task from a natural language instruction.
 
         Args:
             user_message: Natural language instruction from user.
             conversation_history: Optional previous conversation history.
+            owner_id: Authenticated owner identifier.
+            batch_id: Optional batch identifier linking deferred calls and
+                approvals from the same LLM tool-call batch. Generated when
+                not supplied.
 
         Returns:
             AgentResult with execution outcome.
@@ -96,6 +102,9 @@ class AgentOrchestrator:
             ConfigurationError: If LLM not configured.
             AgentExecutionError: If execution fails unexpectedly.
         """
+        if batch_id is None:
+            batch_id = uuid4().hex[:16]
+
         if not self.is_ready():
             raise ConfigurationError(
                 "Agent not ready: OpenRouter credentials not configured. "
@@ -240,6 +249,7 @@ class AgentOrchestrator:
                                 processed.arguments,
                                 owner_id=owner_id or "__legacy_unassigned__",
                                 actor=owner_id or "__legacy_unassigned__",
+                                batch_id=batch_id,
                             )
                             approval_id = approval.id
                         else:
@@ -252,6 +262,7 @@ class AgentOrchestrator:
                             reason=processed.reason
                             or (f"Tool '{processed.tool_name}' requires human approval"),
                             approval_id=approval_id,
+                            tool_call_id=processed.tool_call_id,
                         )
                         pending_actions.append(pending_action)
 
@@ -277,6 +288,8 @@ class AgentOrchestrator:
                             approval_requirement=processed.approval.value,
                             reason=("Deferred due to approval-required calls in batch"),
                             approval_id=None,
+                            tool_call_id=processed.tool_call_id,
+                            batch_id=batch_id,
                         )
                         deferred_calls.append(deferred_call)
 

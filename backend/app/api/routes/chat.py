@@ -5,20 +5,22 @@ from __future__ import annotations
 import json
 import logging
 from typing import Annotated, Any
+from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, status
 
-from app.agent.models import PendingAction
+from app.agent.models import AgentResult
 from app.agent.orchestrator import AgentOrchestrator
 from app.api.dependencies import (
     get_agent_orchestrator,
     get_approval_service,
     get_conversation_repository,
+    get_deferred_execution_service,
     get_execution_coordinator,
     get_idempotency_repository,
-    get_tool_registry,
 )
 from app.api.schemas import ErrorResponse
+from app.approval.deferred_service import DeferredExecutionService
 from app.approval.execution import ExecutionCoordinator
 from app.approval.service import ApprovalService
 from app.auth.dependency import get_current_user
@@ -29,8 +31,6 @@ from app.repositories.idempotency_repository import (
     IdempotencyRepository,
     compute_request_hash,
 )
-from app.tools.base import ToolApproval, ToolPermission
-from app.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +79,9 @@ async def chat(
     ],
     idempotency_repository: Annotated[IdempotencyRepository, Depends(get_idempotency_repository)],
     orchestrator: Annotated[AgentOrchestrator, Depends(get_agent_orchestrator)],
-    tool_registry: Annotated[ToolRegistry, Depends(get_tool_registry)],
+    deferred_execution_service: Annotated[
+        DeferredExecutionService, Depends(get_deferred_execution_service)
+    ],
     body: Annotated[dict[str, Any], Body(embed=False)],
     idempotency_key: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
@@ -93,7 +95,7 @@ async def chat(
             conversation_repository=conversation_repository,
             idempotency_repository=idempotency_repository,
             orchestrator=orchestrator,
-            tool_registry=tool_registry,
+            deferred_execution_service=deferred_execution_service,
             body=body,
             idempotency_key=idempotency_key,
         )
@@ -118,7 +120,9 @@ async def _chat_handler(
     ],
     idempotency_repository: Annotated[IdempotencyRepository, Depends(get_idempotency_repository)],
     orchestrator: Annotated[AgentOrchestrator, Depends(get_agent_orchestrator)],
-    tool_registry: Annotated[ToolRegistry, Depends(get_tool_registry)],
+    deferred_execution_service: Annotated[
+        DeferredExecutionService, Depends(get_deferred_execution_service)
+    ],
     body: Annotated[dict[str, Any], Body(embed=False)],
     idempotency_key: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
@@ -167,52 +171,41 @@ async def _chat_handler(
         expected_version=conversation.version,
     )
 
-    # Auto-execute deferred READ + NONE calls from previous interrupted batches.
-    # These are safe to execute without approval since they require no human gate.
+    # Resume eligible deferred READ + NONE calls from previous batches.
+    # Deferred calls execute only after their associated approval batch
+    # reaches terminal success (all approved + completed). Fail closed.
+    deferred_execution_results: list[dict[str, Any]] = []
     if conversation.deferred_calls:
-        remaining_deferred: list[PendingAction] = []
-        for deferred_call in conversation.deferred_calls:
-            tool_call_name = deferred_call.tool_name
-            tool = tool_registry.get(tool_call_name)
-            if tool is None:
-                # Tool no longer registered; keep as deferred for retry later.
-                remaining_deferred.append(deferred_call)
-                continue
-            if tool.permission == ToolPermission.READ and tool.approval == ToolApproval.NONE:
-                try:
-                    tool_result = await tool.execute(deferred_call.arguments)
-                    # Append successful tool result as a tool message.
-                    conversation = await conversation_repository.append_message(
-                        conversation_id=conversation_id,
-                        owner_id=current_user.user_id,
-                        role="tool",
-                        tool_call_id=deferred_call.approval_id or deferred_call.tool_name,
-                        content=json.dumps(
-                            {
-                                "success": tool_result.success,
-                                "data": tool_result.data,
-                                "error": tool_result.error,
-                                "tool_name": deferred_call.tool_name,
-                                "deferred_executed": True,
-                            }
-                        ),
-                        expected_version=conversation.version,
-                    )
-                except Exception:
-                    logger.exception(f"Deferred execution failed for '{deferred_call.tool_name}'")
-                    # Keep as deferred for retry on next request.
-                    remaining_deferred.append(deferred_call)
-            else:
-                # Not a READ + NONE tool; keep deferred.
-                remaining_deferred.append(deferred_call)
-
-        conversation.deferred_calls = remaining_deferred
-        conversation = await conversation_repository.update_status(
+        (
+            _,
+            deferred_execution_results,
+        ) = await deferred_execution_service.resume_eligible_deferred_calls(
             conversation_id=conversation_id,
             owner_id=current_user.user_id,
-            status=conversation.status,
+        )
+
+    # Append tool result messages for successfully executed deferred calls.
+    for exec_result in deferred_execution_results:
+        conversation = await conversation_repository.append_message(
+            conversation_id=conversation_id,
+            owner_id=current_user.user_id,
+            role="tool",
+            tool_call_id=exec_result["tool_call_id"],
+            content=json.dumps(
+                {
+                    "success": exec_result["success"],
+                    "data": exec_result["data"],
+                    "error": exec_result["error"],
+                    "tool_name": exec_result["tool_name"],
+                    "deferred_executed": exec_result["deferred_executed"],
+                }
+            ),
             expected_version=conversation.version,
         )
+
+    # Generate a batch ID for correlating deferred calls with approvals
+    # from this request's LLM tool-call batch.
+    batch_id = uuid4().hex[:16]
 
     # Build conversation history for the orchestrator.
     conversation_history = [
@@ -225,12 +218,22 @@ async def _chat_handler(
         for m in conversation.messages
     ]
 
-    # Invoke the orchestrator.
-    result = await orchestrator.execute(
+    # Invoke the orchestrator with the batch ID for deferred-call correlation.
+    result: AgentResult = await orchestrator.execute(
         user_message=message,
         conversation_history=conversation_history,
         owner_id=current_user.user_id,
+        batch_id=batch_id,
     )
+
+    # Persist newly generated deferred calls from the orchestrator.
+    if result.deferred_calls:
+        conversation = await conversation_repository.update_deferred_calls(
+            conversation_id=conversation_id,
+            owner_id=current_user.user_id,
+            deferred_calls=result.deferred_calls,
+            expected_version=conversation.version,
+        )
 
     # Persist orchestrator output to conversation.
     # Append assistant message.

@@ -560,6 +560,26 @@ class ApprovalRepository(BaseRepository):
             created_at=timestamp,
         )
 
+    async def list_by_batch(
+        self,
+        batch_id: str,
+        owner_id: str | None = None,
+    ) -> list[ApprovalRequest]:
+        """List all approval requests associated with a batch, optionally scoped by owner."""
+        query = f"SELECT {_SELECT_APPROVAL_COLUMNS} FROM approval_requests WHERE batch_id = ?"
+        params: list[Any] = [batch_id]
+        if owner_id is not None:
+            query += " AND owner_id = ?"
+            params.append(owner_id)
+        query += " ORDER BY created_at ASC, approval_id ASC"
+        try:
+            async with self._database.connection() as connection:
+                cursor = await connection.execute(query, params)
+                rows = list(await cursor.fetchall())
+        except sqlite3.Error as exc:
+            raise PersistenceError("Failed to list approvals by batch") from exc
+        return [row_to_approval_request(row) for row in rows]
+
 
 __all__ = [
     "ApprovalRepository",

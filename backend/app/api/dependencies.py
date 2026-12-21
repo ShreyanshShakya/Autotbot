@@ -3,6 +3,7 @@
 from fastapi import Depends, Request
 
 from app.agent.orchestrator import AgentOrchestrator
+from app.approval.deferred_service import DeferredExecutionService
 from app.approval.execution import ExecutionCoordinator
 from app.approval.service import ApprovalService
 from app.repositories.conversation_repository import ConversationRepository
@@ -88,8 +89,21 @@ def get_tool_registry(request: Request) -> ToolRegistry:
     return registry
 
 
+def get_deferred_execution_service(request: Request) -> DeferredExecutionService:
+    """Return the application-scoped deferred execution service.
+
+    Raises:
+        RuntimeError: If the application lifespan has not initialized services.
+    """
+    service = getattr(request.app.state, "deferred_execution_service", None)
+    if not isinstance(service, DeferredExecutionService):
+        raise RuntimeError("Deferred execution service is not initialized")
+    return service
+
+
 __all__ = [
     "get_approval_service",
+    "get_deferred_execution_service",
     "get_execution_coordinator",
     "get_conversation_repository",
     "get_idempotency_repository",

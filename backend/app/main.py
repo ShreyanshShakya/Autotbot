@@ -12,6 +12,7 @@ from app.api.routes.approvals import router as approvals_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.health import router as health_router
+from app.approval.deferred_service import DeferredExecutionService
 from app.approval.execution import ExecutionCoordinator
 from app.approval.service import ApprovalService
 from app.core.config import Settings, get_settings, validate_critical_config
@@ -83,6 +84,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.idempotency_repository = idempotency_repository
         app.state.approval_service = approval_service
         app.state.execution_coordinator = execution_coordinator
+        app.state.deferred_execution_service = DeferredExecutionService(
+            conversation_repository,
+            approval_repository,
+            registry,
+        )
 
         yield
     finally:
