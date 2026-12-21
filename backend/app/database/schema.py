@@ -11,7 +11,7 @@ from app.database.exceptions import DatabaseError, DatabaseInitializationError
 from app.database.serialization import serialize_timestamp, utc_now
 from app.database.transaction import transaction
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _CREATE_MIGRATIONS_TABLE = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -29,12 +29,15 @@ _ADD_OWNER_ID_COLUMN = (
 )
 
 _CREATE_OWNER_INDEX = (
-    "CREATE INDEX IF NOT EXISTS idx_approval_requests_owner "
-    "ON approval_requests (owner_id)"
+    "CREATE INDEX IF NOT EXISTS idx_approval_requests_owner " "ON approval_requests (owner_id)"
 )
 
-_ADD_CONVERSATION_ID_COLUMN = (
-    "ALTER TABLE approval_requests ADD COLUMN conversation_id TEXT"
+_ADD_CONVERSATION_ID_COLUMN = "ALTER TABLE approval_requests ADD COLUMN conversation_id TEXT"
+
+_ADD_BATCH_ID_COLUMN = "ALTER TABLE approval_requests ADD COLUMN batch_id TEXT"
+
+_CREATE_BATCH_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_approval_requests_batch " "ON approval_requests (batch_id)"
 )
 
 _CREATE_CONVERSATIONS_TABLE = """
@@ -54,8 +57,7 @@ CREATE TABLE IF NOT EXISTS conversations (
 """
 
 _CREATE_CONVERSATIONS_OWNER_INDEX = (
-    "CREATE INDEX IF NOT EXISTS idx_conversations_owner "
-    "ON conversations (owner_id)"
+    "CREATE INDEX IF NOT EXISTS idx_conversations_owner " "ON conversations (owner_id)"
 )
 
 _CREATE_APPROVALS_CONVERSATION_INDEX = (
@@ -78,8 +80,7 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
 """
 
 _CREATE_IDEMPOTENCY_EXPIRY_INDEX = (
-    "CREATE INDEX IF NOT EXISTS idx_idempotency_keys_expires_at "
-    "ON idempotency_keys (expires_at)"
+    "CREATE INDEX IF NOT EXISTS idx_idempotency_keys_expires_at " "ON idempotency_keys (expires_at)"
 )
 
 _APPROVAL_STATUSES = (
@@ -275,6 +276,14 @@ MIGRATIONS: tuple[Migration, ...] = (
         statements=(
             _CREATE_IDEMPOTENCY_KEYS_TABLE,
             _CREATE_IDEMPOTENCY_EXPIRY_INDEX,
+        ),
+    ),
+    Migration(
+        version=5,
+        name="add batch_id to approval requests for deferred batch correlation",
+        statements=(
+            _ADD_BATCH_ID_COLUMN,
+            _CREATE_BATCH_INDEX,
         ),
     ),
 )

@@ -198,6 +198,7 @@ class TestExecutionEndpoint:
                 "created_at",
                 "updated_at",
                 "expires_at",
+                "batch_id",
                 "execution_result",
                 "execution_error",
                 "executed_at",

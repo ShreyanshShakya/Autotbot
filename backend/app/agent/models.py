@@ -1,5 +1,6 @@
 """Data models for agent orchestration results."""
 
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
@@ -28,7 +29,12 @@ class ToolExecutionSummary(BaseModel):
 
 
 class PendingAction(BaseModel):
-    """Represents a pending action requiring approval."""
+    """Represents a pending action requiring approval.
+
+    Deferred calls extend this model with original LLM tool-call correlation
+    and batch lifecycle metadata so that deferred execution can be validated
+    against approval decisions and recovered after restart.
+    """
 
     tool_name: str = Field(description="Name of the tool requiring approval")
     arguments: dict[str, Any] = Field(description="Validated arguments for the tool")
@@ -38,6 +44,24 @@ class PendingAction(BaseModel):
     approval_id: str | None = Field(
         default=None,
         description="Persisted approval request identifier, if created",
+    )
+    tool_call_id: str | None = Field(
+        default=None,
+        description="Original LLM tool-call ID for correlation",
+    )
+    batch_id: str | None = Field(
+        default=None,
+        description="Batch identifier linking deferred calls to their originating approval batch",
+    )
+    created_at: datetime | None = Field(
+        default_factory=lambda: datetime.now(UTC),
+        description="Timestamp when the deferred call was created",
+    )
+    execution_state: str = Field(
+        default="deferred",
+        description=(
+            "Execution lifecycle state: deferred, executed, failed, " "requires_reconciliation"
+        ),
     )
 
 

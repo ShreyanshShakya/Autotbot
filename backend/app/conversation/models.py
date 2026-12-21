@@ -7,8 +7,9 @@ from enum import StrEnum
 from typing import Any
 from uuid import uuid4
 
-from app.agent.models import PendingAction
 from pydantic import BaseModel, Field, field_validator
+
+from app.agent.models import PendingAction
 
 
 class ConversationStatus(StrEnum):
@@ -81,10 +82,7 @@ class Conversation(BaseModel):
         if v is None:
             return []
         if isinstance(v, list):
-            return [
-                ConversationMessage(**item) if isinstance(item, dict) else item
-                for item in v
-            ]
+            return [ConversationMessage(**item) if isinstance(item, dict) else item for item in v]
         return []
 
     def append_message(

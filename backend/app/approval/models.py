@@ -275,6 +275,13 @@ class ApprovalRequest(BaseModel):
         default=None,
         description="Optional conversation identifier this approval is associated with",
     )
+    batch_id: str | None = Field(
+        default=None,
+        description=(
+            "Optional batch identifier linking this approval to its "
+            "originating deferred-call batch"
+        ),
+    )
     arguments: Mapping[str, Any] = Field(
         description="Tool arguments captured at creation; deep-immutable"
     )

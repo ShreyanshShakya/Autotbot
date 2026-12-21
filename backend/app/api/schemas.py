@@ -222,6 +222,9 @@ class ApprovalResponse(BaseModel):
     created_at: datetime = Field(description="Creation timestamp (UTC)")
     updated_at: datetime = Field(description="Last update timestamp (UTC)")
     expires_at: datetime | None = Field(default=None, description="Optional expiry timestamp")
+    batch_id: str | None = Field(
+        default=None, description="Optional batch identifier linking to a deferred-call batch"
+    )
     execution_result: Any | None = Field(
         default=None, description="Tool result data when status is completed"
     )

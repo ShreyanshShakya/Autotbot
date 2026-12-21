@@ -212,6 +212,12 @@ class ConversationRepository(BaseRepository):
                         "approval_requirement": dc.approval_requirement,
                         "reason": dc.reason,
                         "approval_id": dc.approval_id,
+                        "tool_call_id": dc.tool_call_id,
+                        "batch_id": dc.batch_id,
+                        "created_at": serialize_timestamp(dc.created_at)
+                        if dc.created_at is not None
+                        else None,
+                        "execution_state": dc.execution_state,
                     }
                     for dc in current.deferred_calls
                 ]
@@ -294,6 +300,12 @@ class ConversationRepository(BaseRepository):
                                 "approval_requirement": dc.approval_requirement,
                                 "reason": dc.reason,
                                 "approval_id": dc.approval_id,
+                                "tool_call_id": dc.tool_call_id,
+                                "batch_id": dc.batch_id,
+                                "created_at": serialize_timestamp(dc.created_at)
+                                if dc.created_at is not None
+                                else None,
+                                "execution_state": dc.execution_state,
                             }
                             for dc in current.deferred_calls
                         ]
@@ -315,6 +327,91 @@ class ConversationRepository(BaseRepository):
                 created_at=current.created_at,
                 updated_at=now,
                 version=current.version + 1,
+            )
+
+    async def update_deferred_calls(
+        self,
+        conversation_id: str,
+        owner_id: str,
+        deferred_calls: list[PendingAction],
+        expected_version: int | None = None,
+    ) -> Conversation:
+        """Atomically replace the deferred-call state with optimistic concurrency.
+
+        Serializes the supplied ``PendingAction`` list and persists it
+        alongside a version bump. The UPDATE is conditional on the current
+        version, so concurrent writers cannot silently overwrite each other.
+
+        Raises PersistenceError if the conversation version does not match
+        ``expected_version`` (when provided).
+        """
+        now = utc_now()
+        now_text = serialize_timestamp(now)
+
+        deferred_calls_json = serialize_json(
+            [
+                {
+                    "tool_name": dc.tool_name,
+                    "arguments": dc.arguments,
+                    "permission": dc.permission,
+                    "approval_requirement": dc.approval_requirement,
+                    "reason": dc.reason,
+                    "approval_id": dc.approval_id,
+                    "tool_call_id": dc.tool_call_id,
+                    "batch_id": dc.batch_id,
+                    "created_at": serialize_timestamp(dc.created_at)
+                    if dc.created_at is not None
+                    else None,
+                    "execution_state": dc.execution_state,
+                }
+                for dc in deferred_calls
+            ]
+        )
+
+        async with self._database.transaction(immediate=True) as connection:
+            cursor = await connection.execute(
+                f"SELECT {_SELECT_CONVERSATION_COLUMNS} FROM conversations "
+                "WHERE conversation_id = ? AND owner_id = ?",
+                (conversation_id, owner_id),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                raise PersistenceError("Conversation not found")
+
+            current = _row_to_conversation(row)
+            if expected_version is not None and current.version != expected_version:
+                raise PersistenceError(
+                    f"Conversation version mismatch: expected {expected_version}, "
+                    f"got {current.version}"
+                )
+
+            cursor = await connection.execute(
+                """
+                UPDATE conversations
+                SET deferred_calls_json = ?, updated_at = ?, version = version + 1
+                WHERE conversation_id = ? AND owner_id = ? AND version = ?
+                """,
+                (
+                    deferred_calls_json,
+                    now_text,
+                    conversation_id,
+                    owner_id,
+                    current.version,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise PersistenceError("Conversation update failed (concurrent modification)")
+
+            new_version = current.version + 1
+            return Conversation(
+                conversation_id=conversation_id,
+                owner_id=owner_id,
+                messages=list(current.messages),
+                deferred_calls=list(deferred_calls),
+                status=current.status,
+                created_at=current.created_at,
+                updated_at=now,
+                version=new_version,
             )
 
 
