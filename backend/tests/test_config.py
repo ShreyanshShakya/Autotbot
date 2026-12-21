@@ -47,6 +47,10 @@ class TestValidateCriticalConfig:
         settings = Settings(
             app_env="production",
             auth_secret_key="a-very-strong-secret-key-that-is-at-least-32-chars-long",
+            google_oauth_client_id="prod-client-id-1234567890abcdef",
+            google_oauth_client_secret="prod-client-secret-1234567890abcdef",
+            google_oauth_redirect_uri="https://autobot.example.com/auth/google/callback",
+            google_credential_encryption_key="strong-prod-encryption-key-1234567890abcdef",
         )
         # Should not raise
         validate_critical_config(settings)
@@ -69,6 +73,10 @@ class TestValidateCriticalConfig:
         settings = Settings(
             app_env="production",
             auth_secret_key="a-very-strong-secret-key-that-is-at-least-32-chars-long",
+            google_oauth_client_id="prod-client-id-1234567890abcdef",
+            google_oauth_client_secret="prod-client-secret-1234567890abcdef",
+            google_oauth_redirect_uri="https://autobot.example.com/auth/google/callback",
+            google_credential_encryption_key="strong-prod-encryption-key-1234567890abcdef",
         )
         # Should not raise
         validate_critical_config(settings)

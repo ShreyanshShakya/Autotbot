@@ -27,18 +27,27 @@ def _make_app(
     *,
     auth_secret: str | None = None,
     app_env: Literal["development", "staging", "production"] = "development",
+    google_oauth_client_id: str | None = None,
+    google_oauth_client_secret: str | None = None,
+    google_oauth_redirect_uri: str | None = None,
+    google_encryption_key: str | None = None,
 ) -> FastAPI:
     """Create a FastAPI app with auth routes for security testing."""
-    settings = Settings(
-        database_path=str(tmp_path / "security.db"),
-        app_env=app_env,
-    )
+    settings_kwargs: dict[str, Any] = {
+        "database_path": str(tmp_path / "security.db"),
+        "app_env": app_env,
+    }
     if auth_secret is not None:
-        settings = Settings(
-            database_path=str(tmp_path / "security.db"),
-            app_env=app_env,
-            auth_secret_key=auth_secret,
-        )
+        settings_kwargs["auth_secret_key"] = auth_secret
+    if google_oauth_client_id is not None:
+        settings_kwargs["google_oauth_client_id"] = google_oauth_client_id
+    if google_oauth_client_secret is not None:
+        settings_kwargs["google_oauth_client_secret"] = google_oauth_client_secret
+    if google_oauth_redirect_uri is not None:
+        settings_kwargs["google_oauth_redirect_uri"] = google_oauth_redirect_uri
+    if google_encryption_key is not None:
+        settings_kwargs["google_credential_encryption_key"] = google_encryption_key
+    settings = Settings(**settings_kwargs)
     app = create_app(settings=settings)
     # Mount only the auth router for focused testing
     app.include_router(auth_router, prefix="/api/v1")
@@ -68,6 +77,10 @@ class TestAuthTokenImpersonation:
             tmp_path,
             app_env="production",
             auth_secret="strong-prod-secret-key-that-is-at-least-32-chars",
+            google_oauth_client_id="prod-client-id-1234567890abcdef",
+            google_oauth_client_secret="prod-client-secret-1234567890abcdef",
+            google_oauth_redirect_uri="https://autobot.example.com/auth/google/callback",
+            google_encryption_key="strong-prod-encryption-key-1234567890abcdef",
         )
         with TestClient(app, raise_server_exceptions=False) as client:
             resp = client.post(
@@ -121,6 +134,10 @@ class TestInsecureSecretInProduction:
             database_path=str(tmp_path / "security.db"),
             app_env="production",
             auth_secret_key="a-strong-custom-secret-key-12345",
+            google_oauth_client_id="prod-client-id-1234567890abcdef",
+            google_oauth_client_secret="prod-client-secret-1234567890abcdef",
+            google_oauth_redirect_uri="https://autobot.example.com/auth/google/callback",
+            google_credential_encryption_key="strong-prod-encryption-key-1234567890abcdef",
         )
         # Should not raise
         validate_critical_config(settings)
@@ -256,8 +273,7 @@ class TestTokenValidation:
             )
             assert resp.status_code == 401
 
-    def test_caller_supplied_user_id_cannot_override_jwt_identity(
-        self, tmp_path: Any) -> None:
+    def test_caller_supplied_user_id_cannot_override_jwt_identity(self, tmp_path: Any) -> None:
         """A caller cannot override the JWT-embedded user_id via request body."""
         from app.auth.models import create_access_token
 

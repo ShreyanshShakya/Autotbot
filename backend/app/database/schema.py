@@ -11,7 +11,7 @@ from app.database.exceptions import DatabaseError, DatabaseInitializationError
 from app.database.serialization import serialize_timestamp, utc_now
 from app.database.transaction import transaction
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _CREATE_MIGRATIONS_TABLE = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -39,6 +39,39 @@ _ADD_BATCH_ID_COLUMN = "ALTER TABLE approval_requests ADD COLUMN batch_id TEXT"
 _CREATE_BATCH_INDEX = (
     "CREATE INDEX IF NOT EXISTS idx_approval_requests_batch " "ON approval_requests (batch_id)"
 )
+
+_CREATE_GOOGLE_CONNECTIONS_TABLE = """\
+CREATE TABLE IF NOT EXISTS google_connections (
+    connection_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    google_account_id TEXT NOT NULL,
+    google_email TEXT NOT NULL,
+    encrypted_credentials TEXT NOT NULL,
+    granted_scopes TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'connected',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    token_expiry TEXT,
+    last_refreshed_at TEXT,
+    CHECK (length(trim(user_id)) > 0),
+    CHECK (length(trim(google_account_id)) > 0),
+    CHECK (length(trim(google_email)) > 0),
+    CHECK (length(trim(encrypted_credentials)) > 0),
+    CHECK (length(trim(granted_scopes)) > 0),
+    CHECK (status IN ('connected', 'expired', 'revoked', 'error'))
+)
+"""
+
+_CREATE_GOOGLE_CONNECTIONS_USER_INDEX = """\
+CREATE INDEX IF NOT EXISTS idx_google_connections_user
+ON google_connections (user_id)
+"""
+
+_CREATE_GOOGLE_CONNECTIONS_ACCOUNT_INDEX = """\
+CREATE UNIQUE INDEX IF NOT EXISTS idx_google_connections_account
+ON google_connections (google_account_id)
+WHERE status != 'revoked'
+"""
 
 _CREATE_CONVERSATIONS_TABLE = """
 CREATE TABLE IF NOT EXISTS conversations (
@@ -284,6 +317,15 @@ MIGRATIONS: tuple[Migration, ...] = (
         statements=(
             _ADD_BATCH_ID_COLUMN,
             _CREATE_BATCH_INDEX,
+        ),
+    ),
+    Migration(
+        version=6,
+        name="add google_connections table for Google Workspace OAuth",
+        statements=(
+            _CREATE_GOOGLE_CONNECTIONS_TABLE,
+            _CREATE_GOOGLE_CONNECTIONS_USER_INDEX,
+            _CREATE_GOOGLE_CONNECTIONS_ACCOUNT_INDEX,
         ),
     ),
 )

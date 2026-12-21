@@ -63,6 +63,40 @@ class Settings(BaseSettings):
     auth_issuer: str = Field(default="autobot", description="JWT issuer claim")
     auth_audience: str = Field(default="autobot-api", description="JWT audience claim")
 
+    # Google OAuth Configuration
+    google_oauth_client_id: str = Field(
+        default="",
+        description="Google OAuth 2.0 client ID",
+    )
+    google_oauth_client_secret: str = Field(
+        default="",
+        description="Google OAuth 2.0 client secret",
+    )
+    google_oauth_redirect_uri: str = Field(
+        default="",
+        description="Google OAuth 2.0 redirect URI",
+    )
+    google_oauth_scopes: str = Field(
+        default=(
+            "https://www.googleapis.com/auth/spreadsheets.readonly,"
+            "https://www.googleapis.com/auth/gmail.readonly,"
+            "https://www.googleapis.com/auth/gmail.compose,"
+            "https://www.googleapis.com/auth/calendar.readonly,"
+            "https://www.googleapis.com/auth/calendar.events"
+        ),
+        description="Comma-separated Google OAuth scopes",
+    )
+    google_credential_encryption_key: str = Field(
+        default="",
+        description="Base64-encoded 32-byte encryption key for Google credentials",
+    )
+    google_api_timeout_seconds: int = Field(
+        default=30,
+        ge=1,
+        le=300,
+        description="Google API request timeout in seconds",
+    )
+
     @property
     def is_development(self) -> bool:
         """Check if running in development environment."""
@@ -77,6 +111,33 @@ class Settings(BaseSettings):
     def auth_secret_is_insecure(self) -> bool:
         """Whether the signing secret is the insecure development default."""
         return self.auth_secret_key == "dev-insecure-secret-change-me"
+
+    @property
+    def google_oauth_configured(self) -> bool:
+        """Whether Google OAuth client credentials are configured."""
+        return bool(
+            self.google_oauth_client_id
+            and self.google_oauth_client_id.strip()
+            and self.google_oauth_client_secret
+            and self.google_oauth_client_secret.strip()
+        )
+
+    @property
+    def google_oauth_redirect_configured(self) -> bool:
+        """Whether the Google OAuth redirect URI is configured."""
+        return bool(self.google_oauth_redirect_uri and self.google_oauth_redirect_uri.strip())
+
+    @property
+    def google_encryption_key_configured(self) -> bool:
+        """Whether the Google credential encryption key is configured."""
+        return bool(
+            self.google_credential_encryption_key and self.google_credential_encryption_key.strip()
+        )
+
+    @property
+    def google_encryption_key_is_insecure(self) -> bool:
+        """Whether the encryption key is the insecure development default."""
+        return self.google_credential_encryption_key == "dev-insecure-encryption-key-change-me"
 
 
 @lru_cache
@@ -155,3 +216,28 @@ def validate_critical_config(settings: Settings) -> None:
             f"AUTH_SECRET_KEY must be at least {_MIN_SECRET_LENGTH} "
             f"characters long in production. Current length: {len(secret)}."
         )
+
+    # Only enforce production-grade Google OAuth configuration in production.
+    if settings.app_env == "production":
+        if not settings.google_oauth_configured:
+            raise ValueError(
+                "GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET must be "
+                "set in production to enable Google Workspace integrations."
+            )
+        if not settings.google_oauth_redirect_configured:
+            raise ValueError(
+                "GOOGLE_OAUTH_REDIRECT_URI must be set in production to enable "
+                "Google Workspace integrations."
+            )
+        if not settings.google_encryption_key_configured:
+            raise ValueError(
+                "GOOGLE_CREDENTIAL_ENCRYPTION_KEY must be set in production to "
+                "encrypt Google credentials at rest."
+            )
+        if settings.google_encryption_key_is_insecure:
+            raise ValueError(
+                "Refusing to start in production with the default insecure "
+                "Google credential encryption key. Set "
+                "AUTOBOT_GOOGLE_CREDENTIAL_ENCRYPTION_KEY to a strong, random "
+                "value before deploying."
+            )

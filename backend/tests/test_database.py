@@ -230,8 +230,8 @@ class TestSchemaInitialization:
                 )
             ).fetchone()
 
-        assert len(migrations) == 5
-        assert migrations[4]["version"] == SCHEMA_VERSION
+        assert len(migrations) == 6
+        assert migrations[5]["version"] == SCHEMA_VERSION
         assert probe is not None and probe["value"] == "kept"
         assert tables is not None
 
