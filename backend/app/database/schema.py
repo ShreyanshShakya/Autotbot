@@ -11,7 +11,7 @@ from app.database.exceptions import DatabaseError, DatabaseInitializationError
 from app.database.serialization import serialize_timestamp, utc_now
 from app.database.transaction import transaction
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 _CREATE_MIGRATIONS_TABLE = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -56,8 +56,8 @@ CREATE TABLE IF NOT EXISTS google_connections (
     CHECK (length(trim(user_id)) > 0),
     CHECK (length(trim(google_account_id)) > 0),
     CHECK (length(trim(google_email)) > 0),
-    CHECK (length(trim(encrypted_credentials)) > 0),
-    CHECK (length(trim(granted_scopes)) > 0),
+    CHECK (length(trim(encrypted_credentials)) > 0 OR status = 'revoked'),
+    CHECK (length(trim(granted_scopes)) > 0 OR status = 'revoked'),
     CHECK (status IN ('connected', 'expired', 'revoked', 'error'))
 )
 """
@@ -71,6 +71,15 @@ _CREATE_GOOGLE_CONNECTIONS_ACCOUNT_INDEX = """\
 CREATE UNIQUE INDEX IF NOT EXISTS idx_google_connections_account
 ON google_connections (google_account_id)
 WHERE status != 'revoked'
+"""
+
+_IDEMPOTENCY_STATUS_COLUMN = (
+    "ALTER TABLE idempotency_keys ADD COLUMN status TEXT " "NOT NULL DEFAULT 'completed'"
+)
+
+_IDEMPOTENCY_STATUS_INDEX = """\
+CREATE INDEX IF NOT EXISTS idx_idempotency_keys_status
+ON idempotency_keys (status)
 """
 
 _CREATE_CONVERSATIONS_TABLE = """
@@ -326,6 +335,14 @@ MIGRATIONS: tuple[Migration, ...] = (
             _CREATE_GOOGLE_CONNECTIONS_TABLE,
             _CREATE_GOOGLE_CONNECTIONS_USER_INDEX,
             _CREATE_GOOGLE_CONNECTIONS_ACCOUNT_INDEX,
+        ),
+    ),
+    Migration(
+        version=7,
+        name="add status column to idempotency keys for in-progress tracking",
+        statements=(
+            _IDEMPOTENCY_STATUS_COLUMN,
+            _IDEMPOTENCY_STATUS_INDEX,
         ),
     ),
 )

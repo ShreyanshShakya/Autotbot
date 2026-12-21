@@ -1,4 +1,9 @@
-"""Idempotency key store for safe request retries."""
+"""Idempotency key store for safe request retries.
+
+Uses an IN_PROGRESS state to prevent concurrent duplicate requests from
+causing duplicate external side effects. The claim/store/complete pattern
+ensures that only one caller executes an operation for a given key.
+"""
 
 from __future__ import annotations
 
@@ -19,9 +24,60 @@ from app.repositories.base import BaseRepository
 
 _DEFAULT_TTL_SECONDS = 86400  # 24 hours
 
+_IDEMPOTENCY_STATUS_PENDING = "in_progress"
+_IDEMPOTENCY_STATUS_COMPLETED = "completed"
+_IDEMPOTENCY_STATUS_FAILED = "failed"
+
 
 class IdempotencyRepository(BaseRepository):
-    """Store idempotency key -> response mappings with TTL."""
+    """Store idempotency key -> response mappings with TTL and in-progress state.
+
+    Provides atomic claim/complete semantics to prevent concurrent duplicate
+    requests from executing the same operation multiple times.
+    """
+
+    async def claim(
+        self,
+        key: str,
+        owner_id: str,
+        request_hash: str,
+        ttl_seconds: int = _DEFAULT_TTL_SECONDS,
+    ) -> bool:
+        """Atomically claim an idempotency key as IN_PROGRESS.
+
+        Returns True if this caller won the claim (should execute the
+        operation), False if another caller already claimed it.
+        """
+        now = utc_now()
+        now_text = serialize_timestamp(now)
+        expires_at = now + timedelta(seconds=ttl_seconds)
+        expires_text = serialize_timestamp(expires_at)
+
+        try:
+            async with self._database.transaction(immediate=True) as connection:
+                cursor = await connection.execute(
+                    """
+                    INSERT INTO idempotency_keys (
+                        key, owner_id, request_hash, response_json, status,
+                        created_at, expires_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        key,
+                        owner_id,
+                        request_hash,
+                        serialize_json({}),
+                        _IDEMPOTENCY_STATUS_PENDING,
+                        now_text,
+                        expires_text,
+                    ),
+                )
+                return cursor.rowcount == 1
+        except sqlite3.IntegrityError:
+            # Key already exists; another caller won the claim
+            return False
+        except sqlite3.Error as exc:
+            raise PersistenceError("Failed to claim idempotency key") from exc
 
     async def lookup(
         self,
@@ -29,9 +85,11 @@ class IdempotencyRepository(BaseRepository):
         owner_id: str,
         request_hash: str,
     ) -> dict[str, Any] | None:
-        """Return cached response if key exists, matches owner and request hash, and not expired.
+        """Return cached response if key exists, matches owner and hash,
+        status is COMPLETED, and not expired.
 
-        Returns None if no matching entry exists or the entry has expired.
+        Returns None if no matching entry exists, the entry is IN_PROGRESS
+        (another caller is processing it), or the entry has expired.
         Expired entries are deleted.
         """
         now = utc_now()
@@ -40,7 +98,7 @@ class IdempotencyRepository(BaseRepository):
             async with self._database.connection() as connection:
                 cursor = await connection.execute(
                     """
-                    SELECT response_json, expires_at FROM idempotency_keys
+                    SELECT response_json, expires_at, status FROM idempotency_keys
                     WHERE key = ? AND owner_id = ? AND request_hash = ?
                     """,
                     (key, owner_id, request_hash),
@@ -53,6 +111,7 @@ class IdempotencyRepository(BaseRepository):
             return None
 
         expires_at = deserialize_timestamp(row["expires_at"])
+        status = row["status"]
         if expires_at is not None and expires_at <= now:
             # Expired: delete and return None
             try:
@@ -65,6 +124,10 @@ class IdempotencyRepository(BaseRepository):
                 pass
             return None
 
+        if status != _IDEMPOTENCY_STATUS_COMPLETED:
+            # Still in progress or failed; caller should retry
+            return None
+
         try:
             parsed = deserialize_json(row["response_json"])
             if not isinstance(parsed, dict):
@@ -72,6 +135,82 @@ class IdempotencyRepository(BaseRepository):
             return parsed
         except Exception:
             return None
+
+    async def complete(
+        self,
+        key: str,
+        owner_id: str,
+        request_hash: str,
+        response: dict[str, Any],
+        ttl_seconds: int = _DEFAULT_TTL_SECONDS,
+    ) -> None:
+        """Mark an idempotency key as COMPLETED with the response.
+
+        Only updates if the key is currently IN_PROGRESS and matches the
+        owner and request hash. Safe to call after claim() returned True.
+        """
+        now = utc_now()
+        expires_at = now + timedelta(seconds=ttl_seconds)
+        expires_text = serialize_timestamp(expires_at)
+        response_json = serialize_json(response)
+
+        try:
+            async with self._database.transaction(immediate=True) as connection:
+                cursor = await connection.execute(
+                    """
+                    UPDATE idempotency_keys
+                    SET status = ?, response_json = ?, expires_at = ?
+                    WHERE key = ? AND owner_id = ? AND request_hash = ?
+                      AND status = ?
+                    """,
+                    (
+                        _IDEMPOTENCY_STATUS_COMPLETED,
+                        response_json,
+                        expires_text,
+                        key,
+                        owner_id,
+                        request_hash,
+                        _IDEMPOTENCY_STATUS_PENDING,
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    # Key was already completed or doesn't belong to us;
+                    # that's fine - another caller already stored the result.
+                    pass
+        except sqlite3.Error as exc:
+            raise PersistenceError("Failed to complete idempotency key") from exc
+
+    async def fail(
+        self,
+        key: str,
+        owner_id: str,
+        request_hash: str,
+    ) -> None:
+        """Mark an idempotency key as FAILED.
+
+        Allows a future request to retry the operation.
+        """
+        try:
+            async with self._database.transaction(immediate=True) as connection:
+                cursor = await connection.execute(
+                    """
+                    UPDATE idempotency_keys
+                    SET status = ?
+                    WHERE key = ? AND owner_id = ? AND request_hash = ?
+                      AND status = ?
+                    """,
+                    (
+                        _IDEMPOTENCY_STATUS_FAILED,
+                        key,
+                        owner_id,
+                        request_hash,
+                        _IDEMPOTENCY_STATUS_PENDING,
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    pass
+        except sqlite3.Error as exc:
+            raise PersistenceError("Failed to fail idempotency key") from exc
 
     async def store(
         self,
@@ -81,36 +220,14 @@ class IdempotencyRepository(BaseRepository):
         response: dict[str, Any],
         ttl_seconds: int = _DEFAULT_TTL_SECONDS,
     ) -> None:
-        """Store a response for an idempotency key."""
-        now = utc_now()
-        expires_at = now + timedelta(seconds=ttl_seconds)
-        now_text = serialize_timestamp(now)
-        expires_text = serialize_timestamp(expires_at)
-        response_json = serialize_json(response)
+        """Store a response for an idempotency key (legacy compatibility).
 
-        try:
-            async with self._database.transaction(immediate=True) as connection:
-                await connection.execute(
-                    """
-                    INSERT INTO idempotency_keys (
-                        key, owner_id, request_hash, response_json,
-                        created_at, expires_at
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        key,
-                        owner_id,
-                        request_hash,
-                        response_json,
-                        now_text,
-                        expires_text,
-                    ),
-                )
-        except sqlite3.IntegrityError:
-            # Key already exists; that's fine - the first writer wins
-            pass
-        except sqlite3.Error as exc:
-            raise PersistenceError("Failed to store idempotency key") from exc
+        Claims the key, then completes it. If another caller already
+        claimed or completed the key, this is a no-op.
+        """
+        claimed = await self.claim(key, owner_id, request_hash, ttl_seconds)
+        if claimed:
+            await self.complete(key, owner_id, request_hash, response, ttl_seconds)
 
 
 def compute_request_hash(
