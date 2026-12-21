@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class GoogleConnectionStatus(StrEnum):
@@ -44,11 +44,9 @@ class GoogleConnection(BaseModel):
         description="Display email of the connected Google account",
     )
     encrypted_credentials: str = Field(
-        min_length=1,
         description="Fernet-encrypted OAuth credential payload",
     )
     granted_scopes: str = Field(
-        min_length=1,
         description="Comma-separated OAuth scopes granted during connection",
     )
     status: GoogleConnectionStatus = Field(
@@ -75,11 +73,21 @@ class GoogleConnection(BaseModel):
     @field_validator("granted_scopes")
     @classmethod
     def _validate_scopes(cls, v: str) -> str:
-        """Ensure scopes are a non-empty, comma-separated list."""
+        """Normalize scopes to a comma-separated list."""
         scopes = [s.strip() for s in v.split(",") if s.strip()]
-        if not scopes:
-            raise ValueError("At least one OAuth scope must be granted")
         return ",".join(scopes)
+
+    @model_validator(mode="after")
+    def _validate_revoked_connection(self) -> GoogleConnection:
+        """Validate credentials and scopes based on connection status."""
+        if self.status == GoogleConnectionStatus.REVOKED:
+            return self
+        if not self.encrypted_credentials.strip():
+            raise ValueError("encrypted_credentials must not be empty for active connections")
+        scopes = [s.strip() for s in self.granted_scopes.split(",") if s.strip()]
+        if not scopes:
+            raise ValueError("At least one OAuth scope must be granted for active connections")
+        return self
 
     @field_validator("google_email")
     @classmethod
