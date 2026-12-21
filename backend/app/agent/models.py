@@ -1,5 +1,6 @@
 """Data models for agent orchestration results."""
 
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
@@ -28,13 +29,40 @@ class ToolExecutionSummary(BaseModel):
 
 
 class PendingAction(BaseModel):
-    """Represents a pending action requiring approval."""
+    """Represents a pending action requiring approval.
+
+    Deferred calls extend this model with original LLM tool-call correlation
+    and batch lifecycle metadata so that deferred execution can be validated
+    against approval decisions and recovered after restart.
+    """
 
     tool_name: str = Field(description="Name of the tool requiring approval")
     arguments: dict[str, Any] = Field(description="Validated arguments for the tool")
     permission: str = Field(description="Permission level of the tool")
     approval_requirement: str = Field(description="Approval requirement")
     reason: str = Field(description="Reason why approval is needed")
+    approval_id: str | None = Field(
+        default=None,
+        description="Persisted approval request identifier, if created",
+    )
+    tool_call_id: str | None = Field(
+        default=None,
+        description="Original LLM tool-call ID for correlation",
+    )
+    batch_id: str | None = Field(
+        default=None,
+        description="Batch identifier linking deferred calls to their originating approval batch",
+    )
+    created_at: datetime | None = Field(
+        default_factory=lambda: datetime.now(UTC),
+        description="Timestamp when the deferred call was created",
+    )
+    execution_state: str = Field(
+        default="deferred",
+        description=(
+            "Execution lifecycle state: deferred, executed, failed, " "requires_reconciliation"
+        ),
+    )
 
 
 class AgentResult(BaseModel):
@@ -48,6 +76,10 @@ class AgentResult(BaseModel):
     )
     pending_actions: list[PendingAction] = Field(
         default_factory=list, description="Actions requiring approval"
+    )
+    deferred_calls: list[PendingAction] = Field(
+        default_factory=list,
+        description="READ + NONE calls deferred due to approval-required calls in batch",
     )
     conversation_history: list[dict[str, Any]] = Field(
         default_factory=list, description="Conversation history for continuation"

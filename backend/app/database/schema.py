@@ -11,7 +11,7 @@ from app.database.exceptions import DatabaseError, DatabaseInitializationError
 from app.database.serialization import serialize_timestamp, utc_now
 from app.database.transaction import transaction
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 5
 
 _CREATE_MIGRATIONS_TABLE = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -20,6 +20,68 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     applied_at TEXT NOT NULL
 )
 """
+
+_LEGACY_UNASSIGNED_OWNER = "__legacy_unassigned__"
+
+_ADD_OWNER_ID_COLUMN = (
+    "ALTER TABLE approval_requests ADD COLUMN owner_id TEXT "
+    f"DEFAULT '{_LEGACY_UNASSIGNED_OWNER}'"
+)
+
+_CREATE_OWNER_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_approval_requests_owner " "ON approval_requests (owner_id)"
+)
+
+_ADD_CONVERSATION_ID_COLUMN = "ALTER TABLE approval_requests ADD COLUMN conversation_id TEXT"
+
+_ADD_BATCH_ID_COLUMN = "ALTER TABLE approval_requests ADD COLUMN batch_id TEXT"
+
+_CREATE_BATCH_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_approval_requests_batch " "ON approval_requests (batch_id)"
+)
+
+_CREATE_CONVERSATIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS conversations (
+    conversation_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    messages_json TEXT NOT NULL DEFAULT '[]',
+    deferred_calls_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    CHECK (length(trim(owner_id)) > 0),
+    CHECK (json_valid(messages_json) AND json_type(messages_json) = 'array'),
+    CHECK (status IN ('active', 'completed', 'archived'))
+)
+"""
+
+_CREATE_CONVERSATIONS_OWNER_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_conversations_owner " "ON conversations (owner_id)"
+)
+
+_CREATE_APPROVALS_CONVERSATION_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_approval_requests_conversation "
+    "ON approval_requests (conversation_id)"
+)
+
+_CREATE_IDEMPOTENCY_KEYS_TABLE = """
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    key TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    CHECK (length(trim(key)) > 0),
+    CHECK (length(trim(owner_id)) > 0),
+    CHECK (length(trim(request_hash)) > 0)
+)
+"""
+
+_CREATE_IDEMPOTENCY_EXPIRY_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_idempotency_keys_expires_at " "ON idempotency_keys (expires_at)"
+)
 
 _APPROVAL_STATUSES = (
     "'pending', 'approved', 'executing', 'completed', "
@@ -189,9 +251,40 @@ class Migration:
 
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(
-        version=SCHEMA_VERSION,
+        version=1,
         name="initial approval persistence schema",
         statements=_INITIAL_SCHEMA,
+    ),
+    Migration(
+        version=2,
+        name="add owner_id to approval requests",
+        statements=(_ADD_OWNER_ID_COLUMN, _CREATE_OWNER_INDEX),
+    ),
+    Migration(
+        version=3,
+        name="add conversations table and conversation_id to approvals",
+        statements=(
+            _ADD_CONVERSATION_ID_COLUMN,
+            _CREATE_CONVERSATIONS_TABLE,
+            _CREATE_CONVERSATIONS_OWNER_INDEX,
+            _CREATE_APPROVALS_CONVERSATION_INDEX,
+        ),
+    ),
+    Migration(
+        version=4,
+        name="add idempotency keys table",
+        statements=(
+            _CREATE_IDEMPOTENCY_KEYS_TABLE,
+            _CREATE_IDEMPOTENCY_EXPIRY_INDEX,
+        ),
+    ),
+    Migration(
+        version=5,
+        name="add batch_id to approval requests for deferred batch correlation",
+        statements=(
+            _ADD_BATCH_ID_COLUMN,
+            _CREATE_BATCH_INDEX,
+        ),
     ),
 )
 

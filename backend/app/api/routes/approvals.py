@@ -16,6 +16,8 @@ from app.api.schemas import (
 )
 from app.approval.execution import ExecutionCoordinator
 from app.approval.service import ApprovalService
+from app.auth.dependency import get_current_user
+from app.auth.models import User
 from app.core.exceptions import ApprovalNotFoundError
 
 router = APIRouter(prefix="/approvals", tags=["approvals"])
@@ -32,6 +34,16 @@ _INTERNAL_RESPONSE: dict[str, Any] = {
     "model": ErrorResponse,
     "description": "Unexpected internal error with no internal details exposed",
 }
+_AUTHENTICATION_RESPONSE: dict[str, Any] = {
+    "model": ErrorResponse,
+    "description": "Authentication required",
+}
+_AUTHORIZATION_RESPONSE: dict[str, Any] = {
+    "model": ErrorResponse,
+    "description": "Not authorized to access this approval",
+}
+
+CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
 @router.post(
@@ -42,9 +54,12 @@ _INTERNAL_RESPONSE: dict[str, Any] = {
     description=(
         "Validate a registered tool and its arguments, then persist a PENDING "
         "approval request. Trusted permission metadata comes from the tool "
-        "registry and cannot be supplied by the client."
+        "registry and cannot be supplied by the client. The authenticated user "
+        "becomes the owner of the approval request."
     ),
     responses={
+        401: _AUTHENTICATION_RESPONSE,
+        403: _AUTHORIZATION_RESPONSE,
         404: {"model": ErrorResponse, "description": "Registered tool not found"},
         409: {
             "model": ErrorResponse,
@@ -56,13 +71,20 @@ _INTERNAL_RESPONSE: dict[str, Any] = {
 )
 async def create_approval(
     payload: ApprovalCreateRequest,
+    current_user: CurrentUser,
     service: Annotated[ApprovalService, Depends(get_approval_service)],
 ) -> ApprovalResponse:
-    """Create an approval request through the application service."""
+    """Create an approval request through the application service.
+
+    The authenticated user is recorded as the owner and audit actor. The
+    caller-supplied ``actor`` field is ignored; only the authenticated
+    identity is trusted.
+    """
     approval = await service.create(
         payload.tool_name,
         payload.arguments,
-        actor=payload.actor,
+        owner_id=current_user.user_id,
+        actor=current_user.user_id,
         expires_at=payload.expires_at,
         details=payload.details,
     )
@@ -76,14 +98,18 @@ async def create_approval(
     summary="List pending approval requests",
     description=(
         "Expire due pending requests and return unexpired PENDING requests "
-        "ordered deterministically by creation time and identifier."
+        "ordered deterministically by creation time and identifier. Results are "
+        "scoped to the authenticated user's ownership."
     ),
     responses={
+        401: _AUTHENTICATION_RESPONSE,
+        403: _AUTHORIZATION_RESPONSE,
         422: _VALIDATION_RESPONSE,
         500: _INTERNAL_RESPONSE,
     },
 )
 async def list_pending_approvals(
+    current_user: CurrentUser,
     service: Annotated[ApprovalService, Depends(get_approval_service)],
     limit: Annotated[
         int,
@@ -95,7 +121,9 @@ async def list_pending_approvals(
     ] = 0,
 ) -> ApprovalListResponse:
     """List pending approvals without reimplementing service logic."""
-    approvals = await service.list_pending(limit=limit, offset=offset)
+    approvals = await service.list_pending(
+        limit=limit, offset=offset, owner_id=current_user.user_id
+    )
     return ApprovalListResponse(
         items=[ApprovalResponse.from_domain(approval) for approval in approvals],
         limit=limit,
@@ -109,10 +137,13 @@ async def list_pending_approvals(
     status_code=status.HTTP_200_OK,
     summary="Retrieve an approval request",
     description=(
-        "Retrieve the current persisted state of an approval request. Missing "
-        "identifiers return a structured 404 response."
+        "Retrieve the current persisted state of an approval request. Only the "
+        "owner may retrieve an approval. Missing or inaccessible identifiers "
+        "return a structured 404 response."
     ),
     responses={
+        401: _AUTHENTICATION_RESPONSE,
+        403: _AUTHORIZATION_RESPONSE,
         404: {"model": ErrorResponse, "description": "Approval request not found"},
         422: _VALIDATION_RESPONSE,
         500: _INTERNAL_RESPONSE,
@@ -123,10 +154,13 @@ async def get_approval(
         str,
         Path(min_length=1, max_length=64, description=_APPROVAL_ID_DESCRIPTION),
     ],
+    current_user: CurrentUser,
     service: Annotated[ApprovalService, Depends(get_approval_service)],
 ) -> ApprovalResponse:
     """Return an approval request or raise the mapped not-found error."""
-    approval = await service.get_by_id(approval_id)
+    approval = await service.get_by_id(
+        approval_id, owner_id=current_user.user_id
+    )
     if approval is None:
         raise ApprovalNotFoundError(approval_id)
     return ApprovalResponse.from_domain(approval)
@@ -139,9 +173,12 @@ async def get_approval(
     summary="Approve a pending request",
     description=(
         "Transition a PENDING, unexpired approval request to APPROVED. Due "
-        "requests are expired and rejected requests return a 409 conflict."
+        "requests are expired and rejected requests return a 409 conflict. Only "
+        "the owner may approve an approval request."
     ),
     responses={
+        401: _AUTHENTICATION_RESPONSE,
+        403: _AUTHORIZATION_RESPONSE,
         404: {"model": ErrorResponse, "description": "Approval request not found"},
         409: {
             "model": ErrorResponse,
@@ -156,13 +193,15 @@ async def approve_approval(
         str,
         Path(min_length=1, max_length=64, description=_APPROVAL_ID_DESCRIPTION),
     ],
+    current_user: CurrentUser,
     service: Annotated[ApprovalService, Depends(get_approval_service)],
     payload: Annotated[ApprovalActionRequest | None, Body()] = None,
 ) -> ApprovalResponse:
     """Approve a pending approval request through the application service."""
     approval = await service.approve(
         approval_id,
-        actor=payload.actor if payload is not None else None,
+        owner_id=current_user.user_id,
+        actor=current_user.user_id,
         details=payload.details if payload is not None else None,
     )
     return ApprovalResponse.from_domain(approval)
@@ -175,9 +214,12 @@ async def approve_approval(
     summary="Reject a pending request",
     description=(
         "Transition a PENDING, unexpired approval request to REJECTED. Due "
-        "requests are expired and non-pending requests return a 409 conflict."
+        "requests are expired and non-pending requests return a 409 conflict. Only "
+        "the owner may reject an approval request."
     ),
     responses={
+        401: _AUTHENTICATION_RESPONSE,
+        403: _AUTHORIZATION_RESPONSE,
         404: {"model": ErrorResponse, "description": "Approval request not found"},
         409: {
             "model": ErrorResponse,
@@ -192,13 +234,15 @@ async def reject_approval(
         str,
         Path(min_length=1, max_length=64, description=_APPROVAL_ID_DESCRIPTION),
     ],
+    current_user: CurrentUser,
     service: Annotated[ApprovalService, Depends(get_approval_service)],
     payload: Annotated[ApprovalActionRequest | None, Body()] = None,
 ) -> ApprovalResponse:
     """Reject a pending approval request through the application service."""
     approval = await service.reject(
         approval_id,
-        actor=payload.actor if payload is not None else None,
+        owner_id=current_user.user_id,
+        actor=current_user.user_id,
         details=payload.details if payload is not None else None,
     )
     return ApprovalResponse.from_domain(approval)
@@ -212,9 +256,12 @@ async def reject_approval(
     description=(
         "Execute an APPROVED request through the ExecutionCoordinator, which "
         "revalidates the tool and arguments, enforces expiry, claims atomically, "
-        "and persists exactly one outcome. No retries are performed."
+        "and persists exactly one outcome. Only the owner may execute an "
+        "approved request. No retries are performed."
     ),
     responses={
+        401: _AUTHENTICATION_RESPONSE,
+        403: _AUTHORIZATION_RESPONSE,
         404: {"model": ErrorResponse, "description": "Approval request or tool not found"},
         409: {
             "model": ErrorResponse,
@@ -232,13 +279,15 @@ async def execute_approval(
         str,
         Path(min_length=1, max_length=64, description=_APPROVAL_ID_DESCRIPTION),
     ],
+    current_user: CurrentUser,
     coordinator: Annotated[ExecutionCoordinator, Depends(get_execution_coordinator)],
     payload: Annotated[ApprovalActionRequest | None, Body()] = None,
 ) -> ApprovalResponse:
     """Execute an approved request through the coordination boundary."""
     approval = await coordinator.execute(
         approval_id,
-        actor=payload.actor if payload is not None else None,
+        owner_id=current_user.user_id,
+        actor=current_user.user_id,
         details=payload.details if payload is not None else None,
     )
     return ApprovalResponse.from_domain(approval)

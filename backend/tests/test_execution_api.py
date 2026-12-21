@@ -139,6 +139,14 @@ def _sync_api(tmp_path: Path, *tools: BaseTool) -> Iterator[tuple[FastAPI, TestC
         registry.register(tool)
     settings = Settings(database_path=str(tmp_path / "execution-api.db"))
     app = create_app(settings=settings, registry=registry)
+    from app.auth.dependency import get_current_user
+    from app.auth.models import User
+
+    app.dependency_overrides[get_current_user] = lambda: User(
+        user_id="test-user-0000000000000001",
+        active=True,
+        role="user",
+    )
     with TestClient(app, raise_server_exceptions=False) as client:
         yield app, client
 
@@ -153,6 +161,14 @@ async def _async_api(
         registry.register(tool)
     settings = Settings(database_path=str(tmp_path / "execution-api.db"))
     app = create_app(settings=settings, registry=registry)
+    from app.auth.dependency import get_current_user
+    from app.auth.models import User
+
+    app.dependency_overrides[get_current_user] = lambda: User(
+        user_id="test-user-0000000000000001",
+        active=True,
+        role="user",
+    )
     async with app.router.lifespan_context(app):
         transport = ASGITransport(app=app, raise_app_exceptions=False)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -182,6 +198,7 @@ class TestExecutionEndpoint:
                 "created_at",
                 "updated_at",
                 "expires_at",
+                "batch_id",
                 "execution_result",
                 "execution_error",
                 "executed_at",
@@ -449,16 +466,19 @@ class TestExecutionExpiryAndAudit:
                 {"value": "pending"},
                 now=past,
                 expires_at=past + timedelta(seconds=1),
+                owner_id="test-user-0000000000000001",
             )
             approved_due = await app.state.approval_service.create(
                 "write_record",
                 {"value": "approved"},
                 now=past,
                 expires_at=past + timedelta(seconds=3),
+                owner_id="test-user-0000000000000001",
             )
             await app.state.approval_service.approve(
                 approved_due.id,
                 actor="reviewer",
+                owner_id="test-user-0000000000000001",
                 now=past + timedelta(seconds=1),
             )
 
@@ -539,10 +559,10 @@ class TestExecutionExpiryAndAudit:
                 "completed",
             ]
             assert [event.actor for event in events] == [
-                "requester",
-                "reviewer",
-                "runner",
-                "runner",
+                "test-user-0000000000000001",
+                "test-user-0000000000000001",
+                "test-user-0000000000000001",
+                "test-user-0000000000000001",
             ]
             assert events[0].details["source"] == "inbox"
             assert events[1].details["comment"] == "Approved"

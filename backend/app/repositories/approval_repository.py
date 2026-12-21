@@ -51,9 +51,10 @@ _APPROVAL_TO_EXECUTION_STATUS: dict[ApprovalStatus, ExecutionStatus] = {
 }
 
 _SELECT_APPROVAL_COLUMNS = """
-    approval_id, tool_name, arguments_json, approval_status, execution_status,
-    created_at, updated_at, expires_at, executed_at, execution_result_json,
-    execution_error, reconciliation_notes
+    approval_id, tool_name, owner_id, conversation_id, batch_id,
+    arguments_json, approval_status, execution_status,
+    created_at, updated_at, expires_at, executed_at,
+    execution_result_json, execution_error, reconciliation_notes
 """
 
 
@@ -92,6 +93,9 @@ def row_to_approval_request(row: sqlite3.Row) -> ApprovalRequest:
             {
                 "id": row["approval_id"],
                 "tool_name": row["tool_name"],
+                "owner_id": row["owner_id"],
+                "conversation_id": row["conversation_id"],
+                "batch_id": row["batch_id"],
                 "arguments": arguments,
                 "status": status,
                 "created_at": created_at,
@@ -161,15 +165,19 @@ class ApprovalRepository(BaseRepository):
                 await connection.execute(
                     """
                     INSERT INTO approval_requests (
-                        approval_id, tool_name, arguments_json, approval_status,
-                        execution_status, created_at, updated_at, expires_at,
-                        executed_at, execution_result_json, execution_error,
+                        approval_id, tool_name, owner_id, conversation_id, batch_id,
+                        arguments_json, approval_status, execution_status,
+                        created_at, updated_at, expires_at, executed_at,
+                        execution_result_json, execution_error,
                         reconciliation_notes
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         canonical.id,
                         canonical.tool_name,
+                        canonical.owner_id,
+                        canonical.conversation_id,
+                        canonical.batch_id,
                         arguments_json,
                         canonical.status.value,
                         execution_status.value,
@@ -207,11 +215,27 @@ class ApprovalRepository(BaseRepository):
 
         return canonical
 
-    async def get_by_id(self, approval_id: str) -> ApprovalRequest | None:
-        """Return a reconstructed approval request, or None when missing."""
+    async def get_by_id(
+        self,
+        approval_id: str,
+        owner_id: str | None = None,
+    ) -> ApprovalRequest | None:
+        """Return a reconstructed approval request, or None when missing.
+
+        When ``owner_id`` is provided, only rows owned by that user are
+        returned, enforcing user isolation.
+        """
         try:
             async with self._database.connection() as connection:
-                row = await fetch_approval_row(connection, approval_id)
+                if owner_id is not None:
+                    cursor = await connection.execute(
+                        f"SELECT {_SELECT_APPROVAL_COLUMNS} FROM approval_requests "
+                        "WHERE approval_id = ? AND owner_id = ?",
+                        (approval_id, owner_id),
+                    )
+                    row = await cursor.fetchone()
+                else:
+                    row = await fetch_approval_row(connection, approval_id)
         except sqlite3.Error as exc:
             raise PersistenceError("Failed to load approval request") from exc
         if row is None:
@@ -225,8 +249,13 @@ class ApprovalRepository(BaseRepository):
         include_expired: bool = False,
         limit: int = 100,
         offset: int = 0,
+        owner_id: str | None = None,
     ) -> list[ApprovalRequest]:
-        """List pending approvals deterministically, excluding expired entries by default."""
+        """List pending approvals deterministically, excluding expired entries by default.
+
+        When ``owner_id`` is provided, only that user's pending approvals are
+        returned, enforcing user isolation.
+        """
         if limit < 1:
             raise ValueError("limit must be positive")
         if offset < 0:
@@ -236,6 +265,9 @@ class ApprovalRepository(BaseRepository):
             f"SELECT {_SELECT_APPROVAL_COLUMNS} FROM approval_requests WHERE approval_status = ?"
         )
         params: list[Any] = [ApprovalStatus.PENDING.value]
+        if owner_id is not None:
+            query += " AND owner_id = ?"
+            params.append(owner_id)
         if not include_expired:
             query += " AND (expires_at IS NULL OR expires_at > ?)"
             params.append(serialize_timestamp(timestamp))
@@ -253,6 +285,7 @@ class ApprovalRepository(BaseRepository):
         self,
         approval_id: str,
         *,
+        owner_id: str | None = None,
         actor: str | None = None,
         now: datetime | None = None,
         details: Mapping[str, Any] | None = None,
@@ -260,6 +293,7 @@ class ApprovalRepository(BaseRepository):
         """Transition PENDING to APPROVED when not expired."""
         return await self._transition(
             approval_id,
+            owner_id=owner_id,
             source=ApprovalStatus.PENDING,
             target=ApprovalStatus.APPROVED,
             event_type="approved",
@@ -272,6 +306,7 @@ class ApprovalRepository(BaseRepository):
         self,
         approval_id: str,
         *,
+        owner_id: str | None = None,
         actor: str | None = None,
         now: datetime | None = None,
         details: Mapping[str, Any] | None = None,
@@ -279,6 +314,7 @@ class ApprovalRepository(BaseRepository):
         """Transition PENDING to REJECTED when not expired."""
         return await self._transition(
             approval_id,
+            owner_id=owner_id,
             source=ApprovalStatus.PENDING,
             target=ApprovalStatus.REJECTED,
             event_type="rejected",
@@ -291,6 +327,7 @@ class ApprovalRepository(BaseRepository):
         self,
         approval_id: str,
         *,
+        owner_id: str | None = None,
         actor: str | None = None,
         now: datetime | None = None,
         details: Mapping[str, Any] | None = None,
@@ -309,6 +346,8 @@ class ApprovalRepository(BaseRepository):
             if row is None:
                 raise ApprovalNotFoundError(approval_id)
             current = row_to_approval_request(row)
+            if owner_id is not None and current.owner_id != owner_id:
+                raise ApprovalNotFoundError(approval_id)
             if current.status == ApprovalStatus.EXPIRED:
                 raise ApprovalExpiredError(
                     "Approval request is already expired",
@@ -429,6 +468,7 @@ class ApprovalRepository(BaseRepository):
         self,
         approval_id: str,
         *,
+        owner_id: str | None = None,
         source: ApprovalStatus,
         target: ApprovalStatus,
         event_type: str,
@@ -443,6 +483,8 @@ class ApprovalRepository(BaseRepository):
             if row is None:
                 raise ApprovalNotFoundError(approval_id)
             current = row_to_approval_request(row)
+            if owner_id is not None and current.owner_id != owner_id:
+                raise ApprovalNotFoundError(approval_id)
             if current.status == target:
                 raise ConflictError(
                     f"Approval request is already {target.value}",
@@ -460,21 +502,26 @@ class ApprovalRepository(BaseRepository):
             ensure_valid_transition(current.status, target)
             execution_status = _APPROVAL_TO_EXECUTION_STATUS[target]
             updated_at = serialize_timestamp(max(timestamp, current.updated_at))
+            params: list[Any] = [
+                target.value,
+                execution_status.value,
+                updated_at,
+                approval_id,
+                source.value,
+            ]
+            where_clause = "WHERE approval_id = ? AND approval_status = ?"
+            if owner_id is not None:
+                where_clause += " AND owner_id = ?"
+                params.append(owner_id)
+            where_clause += " AND (expires_at IS NULL OR expires_at > ?)"
+            params.append(timestamp_text)
             cursor = await connection.execute(
-                """
+                f"""
                 UPDATE approval_requests
                 SET approval_status = ?, execution_status = ?, updated_at = ?
-                WHERE approval_id = ? AND approval_status = ?
-                  AND (expires_at IS NULL OR expires_at > ?)
+                {where_clause}
                 """,
-                (
-                    target.value,
-                    execution_status.value,
-                    updated_at,
-                    approval_id,
-                    source.value,
-                    timestamp_text,
-                ),
+                tuple(params),
             )
             if cursor.rowcount != 1:
                 raise ConflictError(
@@ -512,6 +559,26 @@ class ApprovalRepository(BaseRepository):
             details=dict(details) if details is not None else None,
             created_at=timestamp,
         )
+
+    async def list_by_batch(
+        self,
+        batch_id: str,
+        owner_id: str | None = None,
+    ) -> list[ApprovalRequest]:
+        """List all approval requests associated with a batch, optionally scoped by owner."""
+        query = f"SELECT {_SELECT_APPROVAL_COLUMNS} FROM approval_requests WHERE batch_id = ?"
+        params: list[Any] = [batch_id]
+        if owner_id is not None:
+            query += " AND owner_id = ?"
+            params.append(owner_id)
+        query += " ORDER BY created_at ASC, approval_id ASC"
+        try:
+            async with self._database.connection() as connection:
+                cursor = await connection.execute(query, params)
+                rows = list(await cursor.fetchall())
+        except sqlite3.Error as exc:
+            raise PersistenceError("Failed to list approvals by batch") from exc
+        return [row_to_approval_request(row) for row in rows]
 
 
 __all__ = [

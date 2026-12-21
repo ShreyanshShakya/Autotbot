@@ -63,11 +63,22 @@ async def async_client(tmp_path: Path) -> AsyncGenerator[AsyncClient, None]:
 @pytest.fixture
 def approval_app(tmp_path: Path) -> FastAPI:
     """Create an approval API app backed by an isolated SQLite database."""
+    from app.auth.dependency import get_current_user
+    from app.auth.models import User
     from app.core.config import Settings
     from app.main import create_app
 
     settings = Settings(database_path=str(tmp_path / "approval-api.db"))
-    return create_app(settings=settings)
+    app = create_app(settings=settings)
+
+    # Override authentication with a test user so existing API tests
+    # operate as an authenticated owner without needing bearer tokens.
+    app.dependency_overrides[get_current_user] = lambda: User(
+        user_id="test-user-0000000000000001",
+        active=True,
+        role="user",
+    )
+    return app
 
 
 @pytest.fixture

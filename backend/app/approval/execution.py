@@ -137,13 +137,15 @@ class ExecutionCoordinator:
         approval_id: str,
         *,
         actor: str | None = None,
+        owner_id: str | None = None,
         now: datetime | None = None,
         details: Mapping[str, Any] | None = None,
     ) -> ApprovalRequest:
         """Execute an approved request once and persist its confirmed outcome.
 
         Raises:
-            ApprovalNotFoundError: If no approval request exists for the ID.
+            ApprovalNotFoundError: If no approval request exists for the ID
+              owned by ``owner_id``.
 
         Tool execution happens strictly after the atomic claim transaction has
         committed. Only an explicit confirmed no-side-effect failure is
@@ -154,7 +156,7 @@ class ExecutionCoordinator:
         retries automatically.
         """
         claim_time = normalize_now(now)
-        approval = await self._approvals.get_by_id(approval_id)
+        approval = await self._approvals.get_by_id(approval_id, owner_id=owner_id)
         if approval is None:
             raise ApprovalNotFoundError(approval_id)
         await self._ensure_executable(

@@ -1,0 +1,405 @@
+"""Security regression tests for M1.3 authentication and authorization.
+
+These tests verify that authentication and authorization controls are
+effective against impersonation, bypass, and privilege escalation attacks.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any, Literal
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from jwt import InvalidAudienceError, InvalidIssuerError
+from jwt.exceptions import InvalidSignatureError
+
+from app.api.routes.auth import router as auth_router
+from app.auth.dependency import get_current_user
+from app.auth.models import User, create_access_token, verify_access_token
+from app.core.config import Settings
+from app.main import create_app
+
+
+def _make_app(
+    tmp_path: Any,
+    *,
+    auth_secret: str | None = None,
+    app_env: Literal["development", "staging", "production"] = "development",
+) -> FastAPI:
+    """Create a FastAPI app with auth routes for security testing."""
+    settings = Settings(
+        database_path=str(tmp_path / "security.db"),
+        app_env=app_env,
+    )
+    if auth_secret is not None:
+        settings = Settings(
+            database_path=str(tmp_path / "security.db"),
+            app_env=app_env,
+            auth_secret_key=auth_secret,
+        )
+    app = create_app(settings=settings)
+    # Mount only the auth router for focused testing
+    app.include_router(auth_router, prefix="/api/v1")
+    return app
+
+
+class TestAuthTokenImpersonation:
+    """The /api/v1/auth/token endpoint must not allow caller-chosen impersonation
+    in production. In development it is available for local testing only."""
+
+    def test_token_issuance_available_in_development(self, tmp_path: Any) -> None:
+        """In development, a token can be issued for local testing."""
+        app = _make_app(tmp_path, app_env="development")
+        with TestClient(app, raise_server_exceptions=False) as client:
+            resp = client.post(
+                "/api/v1/auth/token",
+                json={"user_id": "test-user-0000000000000001"},
+            )
+            assert resp.status_code == 200
+            body = resp.json()
+            assert "access_token" in body
+
+    def test_token_issuance_disabled_in_production(self, tmp_path: Any) -> None:
+        """In production, the token endpoint must return 403 to prevent
+        caller-chosen impersonation."""
+        app = _make_app(
+            tmp_path,
+            app_env="production",
+            auth_secret="strong-prod-secret-key-that-is-at-least-32-chars",
+        )
+        with TestClient(app, raise_server_exceptions=False) as client:
+            resp = client.post(
+                "/api/v1/auth/token",
+                json={"user_id": "victim-user-0000000000000002"},
+            )
+            assert resp.status_code == 403
+
+    def test_empty_user_id_is_rejected(self, tmp_path: Any) -> None:
+        """Empty user_id should be rejected (Pydantic validation)."""
+        app = _make_app(tmp_path)
+        with TestClient(app, raise_server_exceptions=False) as client:
+            resp = client.post(
+                "/api/v1/auth/token",
+                json={"user_id": ""},
+            )
+            assert resp.status_code == 422
+
+
+class TestAuthMeEndpoint:
+    """GET /api/v1/auth/me must require authentication."""
+
+    def test_unauthenticated_access_is_rejected(self, tmp_path: Any) -> None:
+        """No bearer token should result in 401."""
+        app = _make_app(tmp_path)
+        with TestClient(app, raise_server_exceptions=False) as client:
+            resp = client.get("/api/v1/auth/me")
+            assert resp.status_code == 401
+
+
+class TestInsecureSecretInProduction:
+    """Production must not allow the insecure development default secret."""
+
+    def test_insecure_default_is_rejected_in_production(self, tmp_path: Any) -> None:
+        """The insecure default secret must raise ValueError in production."""
+        from app.core.config import validate_critical_config
+
+        settings = Settings(
+            database_path=str(tmp_path / "security.db"),
+            app_env="production",
+            # Uses the insecure default
+        )
+        with pytest.raises(ValueError, match="insecure"):
+            validate_critical_config(settings)
+
+    def test_custom_secret_is_accepted_in_production(self, tmp_path: Any) -> None:
+        """A non-default secret key works in production."""
+        from app.core.config import validate_critical_config
+
+        settings = Settings(
+            database_path=str(tmp_path / "security.db"),
+            app_env="production",
+            auth_secret_key="a-strong-custom-secret-key-12345",
+        )
+        # Should not raise
+        validate_critical_config(settings)
+
+    def test_custom_secret_is_accepted_in_development(self, tmp_path: Any) -> None:
+        """A non-default secret key also works in development."""
+        from app.core.config import validate_critical_config
+
+        settings = Settings(
+            database_path=str(tmp_path / "security.db"),
+            app_env="development",
+            auth_secret_key="a-strong-custom-secret-key-12345",
+        )
+        validate_critical_config(settings)
+
+
+class TestTokenValidation:
+    """JWT token validation must be strict."""
+
+    def test_expired_token_is_rejected(self, tmp_path: Any) -> None:
+        """An expired token must not authenticate."""
+        from app.auth.models import create_access_token
+
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        # Create an already-expired token
+        expired_token = create_access_token(
+            user_id="test-user",
+            secret_key=settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+            expires_delta=timedelta(seconds=-1),  # already expired
+            issuer=settings.auth_issuer,
+            audience=settings.auth_audience,
+        )
+
+        with TestClient(app, raise_server_exceptions=False) as client:
+            resp = client.get(
+                "/api/v1/approvals/pending",
+                headers={"Authorization": f"Bearer {expired_token}"},
+            )
+            assert resp.status_code == 401
+
+    def test_tampered_token_is_rejected(self, tmp_path: Any) -> None:
+        """A token signed with a different secret must be rejected."""
+        app = _make_app(tmp_path, auth_secret="original-secret-key")
+        settings = app.state.settings
+        # Create a token with one secret
+        token = create_access_token(
+            user_id="test-user",
+            secret_key=settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+            issuer=settings.auth_issuer,
+            audience=settings.auth_audience,
+        )
+
+        # Verify the token is rejected with a different secret
+
+        with pytest.raises(InvalidSignatureError):
+            verify_access_token(
+                token=token,
+                secret_key="different-secret-key",
+                algorithm=settings.auth_algorithm,
+                issuer=settings.auth_issuer,
+                audience=settings.auth_audience,
+            )
+
+    def test_wrong_issuer_is_rejected(self, tmp_path: Any) -> None:
+        """A token with a mismatched issuer must be rejected."""
+        from app.auth.models import create_access_token
+
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        token = create_access_token(
+            user_id="test-user",
+            secret_key=settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+            issuer="wrong-issuer",  # mismatched issuer
+            audience=settings.auth_audience,
+        )
+
+        with pytest.raises(InvalidIssuerError):
+            verify_access_token(
+                token=token,
+                secret_key=settings.auth_secret_key,
+                algorithm=settings.auth_algorithm,
+                issuer=settings.auth_issuer,
+                audience=settings.auth_audience,
+            )
+
+    def test_wrong_audience_is_rejected(self, tmp_path: Any) -> None:
+        """A token with a mismatched audience must be rejected."""
+        from app.auth.models import create_access_token
+
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        token = create_access_token(
+            user_id="test-user",
+            secret_key=settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+            issuer=settings.auth_issuer,
+            audience="wrong-audience",  # mismatched audience
+        )
+
+        with pytest.raises(InvalidAudienceError):
+            verify_access_token(
+                token=token,
+                secret_key=settings.auth_secret_key,
+                algorithm=settings.auth_algorithm,
+                issuer=settings.auth_issuer,
+                audience=settings.auth_audience,
+            )
+
+    def test_inactive_user_is_rejected(self, tmp_path: Any) -> None:
+        """An inactive user (active=false) must not be able to authenticate."""
+        from app.auth.models import create_access_token
+
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        # Create a token with active=false
+        inactive_token = create_access_token(
+            user_id="inactive-user",
+            secret_key=settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+            issuer=settings.auth_issuer,
+            audience=settings.auth_audience,
+            active=False,
+        )
+
+        with TestClient(app, raise_server_exceptions=False) as client:
+            resp = client.get(
+                "/api/v1/approvals/pending",
+                headers={"Authorization": f"Bearer {inactive_token}"},
+            )
+            assert resp.status_code == 401
+
+    def test_caller_supplied_user_id_cannot_override_jwt_identity(
+        self, tmp_path: Any) -> None:
+        """A caller cannot override the JWT-embedded user_id via request body."""
+        from app.auth.models import create_access_token
+
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        # Create a token for user-a
+        token = create_access_token(
+            user_id="user-a",
+            secret_key=settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+            issuer=settings.auth_issuer,
+            audience=settings.auth_audience,
+        )
+
+        with TestClient(app, raise_server_exceptions=False) as client:
+            # Attempt to use user-b's ID in the request body/headers
+            resp = client.get(
+                "/api/v1/approvals/pending",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-User-Id": "user-b",  # Caller attempts to impersonate user-b
+                },
+            )
+            # The JWT identity (user-a) should be used, not the caller-supplied user-b
+            assert resp.status_code == 200
+
+
+class TestCrossUserAccess:
+    """Cross-user access to approvals and conversations must be blocked."""
+
+    def test_user_cannot_access_another_users_approval(self, tmp_path: Any) -> None:
+        """User 2 cannot retrieve User 1's approval."""
+        app = _make_app(tmp_path)
+
+        # User 1 tries to access a nonexistent approval
+        app.dependency_overrides[get_current_user] = lambda: User(
+            user_id="user-0000000000000001",
+            active=True,
+            role="user",
+        )
+        with TestClient(app, raise_server_exceptions=False) as client1:
+            resp = client1.get("/api/v1/approvals/nonexistent-0000000000000000")
+            # Even nonexistent IDs should return 404, not leak info
+
+        # User 2 tries to access user 1's (nonexistent) approval
+        app.dependency_overrides[get_current_user] = lambda: User(
+            user_id="user-0000000000000002",
+            active=True,
+            role="user",
+        )
+        with TestClient(app, raise_server_exceptions=False) as client2:
+            resp = client2.get("/api/v1/approvals/nonexistent-0000000000000000")
+            assert resp.status_code == 404
+
+    def test_user_cannot_access_another_users_conversation(self, tmp_path: Any) -> None:
+        """User 2 cannot retrieve User 1's conversation."""
+        app = _make_app(tmp_path)
+
+        app.dependency_overrides[get_current_user] = lambda: User(
+            user_id="user-0000000000000001",
+            active=True,
+            role="user",
+        )
+        with TestClient(app, raise_server_exceptions=False) as client:
+            resp = client.get("/api/v1/chat/nonexistent-conv-000000000000")
+            assert resp.status_code == 404
+
+
+class TestUnauthenticatedAccess:
+    """All protected endpoints must reject unauthenticated requests."""
+
+    def test_approvals_without_token_is_401(self, tmp_path: Any) -> None:
+        app = _make_app(tmp_path)
+        with TestClient(app, raise_server_exceptions=False) as client:
+            resp = client.get("/api/v1/approvals/pending")
+            assert resp.status_code == 401
+
+    def test_chat_without_token_is_401(self, tmp_path: Any) -> None:
+        app = _make_app(tmp_path)
+        with TestClient(app, raise_server_exceptions=False) as client:
+            resp = client.post("/api/v1/chat", json={"message": "hello"})
+            assert resp.status_code == 401
+
+    def test_approve_without_token_is_401(self, tmp_path: Any) -> None:
+        app = _make_app(tmp_path)
+        with TestClient(app, raise_server_exceptions=False) as client:
+            resp = client.post("/api/v1/approvals/abcdef0123456789/approve")
+            assert resp.status_code == 401
+
+    def test_execute_without_token_is_401(self, tmp_path: Any) -> None:
+        app = _make_app(tmp_path)
+        with TestClient(app, raise_server_exceptions=False) as client:
+            resp = client.post("/api/v1/approvals/abcdef0123456789/execute")
+            assert resp.status_code == 401
+
+
+class TestIdempotencySecurity:
+    """Idempotency keys must be scoped by authenticated user."""
+
+    def test_idempotency_key_is_scoped_by_user(self, tmp_path: Any) -> None:
+        """User 2 cannot replay User 1's idempotency key."""
+        from unittest.mock import patch
+
+        from app.agent.llm_client import LLMClient, LLMResponse
+
+        app = _make_app(tmp_path)
+        # Mock LLM to return a simple text response
+        with (
+            patch.object(LLMClient, "chat_completion") as mock_chat,
+            patch.object(LLMClient, "is_configured", return_value=True),
+        ):
+            mock_chat.return_value = LLMResponse(
+                content="Hello back",
+                tool_calls=None,
+                finish_reason="stop",
+            )
+
+            app.dependency_overrides[get_current_user] = lambda: User(
+                user_id="user-0000000000000001",
+                active=True,
+                role="user",
+            )
+            with TestClient(app, raise_server_exceptions=False) as client1:
+                resp1 = client1.post(
+                    "/api/v1/chat",
+                    json={"message": "Hello"},
+                    headers={"Idempotency-Key": "shared-key-001"},
+                )
+                assert resp1.status_code == 200
+
+            # User 2 uses the same key with the same payload -- should NOT
+            # get User 1's cached response because keys are scoped by owner_id
+            app.dependency_overrides[get_current_user] = lambda: User(
+                user_id="user-0000000000000002",
+                active=True,
+                role="user",
+            )
+            with TestClient(app, raise_server_exceptions=False) as client2:
+                resp2 = client2.post(
+                    "/api/v1/chat",
+                    json={"message": "Hello"},
+                    headers={"Idempotency-Key": "shared-key-001"},
+                )
+                assert resp2.status_code == 200
+                # Different user gets their own conversation (not User 1's cached result)

@@ -219,6 +219,10 @@ class TestOpenAPIContract:
         document = response.json()
         paths = document["paths"]
         assert set(paths) == {
+            "/api/v1/auth/me",
+            "/api/v1/auth/token",
+            "/api/v1/chat",
+            "/api/v1/chat/{conversation_id}",
             "/api/v1/health",
             "/api/v1/approvals",
             "/api/v1/approvals/pending",
@@ -231,6 +235,8 @@ class TestOpenAPIContract:
         create_operation = paths["/api/v1/approvals"]["post"]
         assert set(create_operation["responses"]) == {
             "201",
+            "401",
+            "403",
             "404",
             "409",
             "422",
@@ -306,6 +312,7 @@ class TestOpenAPIContract:
             "created_at",
             "updated_at",
             "expires_at",
+            "batch_id",
             "execution_result",
             "execution_error",
             "executed_at",
@@ -363,7 +370,9 @@ class TestOpenAPIContract:
             serialized = str(operation)
             assert "HTTPValidationError" not in serialized
 
-        assert document.get("components", {}).get("securitySchemes", {}) == {}
+        assert document.get("components", {}).get("securitySchemes", {}) == {
+            "HTTPBearer": {"scheme": "bearer", "type": "http"}
+        }
         assert "security" not in document
 
 

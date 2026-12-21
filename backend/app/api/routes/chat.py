@@ -1,0 +1,371 @@
+"""Chat API routes for authenticated agent conversations."""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Annotated, Any
+from uuid import uuid4
+
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, status
+
+from app.agent.models import AgentResult
+from app.agent.orchestrator import AgentOrchestrator
+from app.api.dependencies import (
+    get_agent_orchestrator,
+    get_approval_service,
+    get_conversation_repository,
+    get_deferred_execution_service,
+    get_execution_coordinator,
+    get_idempotency_repository,
+)
+from app.api.schemas import ErrorResponse
+from app.approval.deferred_service import DeferredExecutionService
+from app.approval.execution import ExecutionCoordinator
+from app.approval.service import ApprovalService
+from app.auth.dependency import get_current_user
+from app.auth.models import User
+from app.core.config import Settings, get_settings
+from app.repositories.conversation_repository import ConversationRepository
+from app.repositories.idempotency_repository import (
+    IdempotencyRepository,
+    compute_request_hash,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/chat", tags=["chat"])
+
+
+@router.post(
+    "",
+    status_code=status.HTTP_200_OK,
+    summary="Send a chat message",
+    description=(
+        "Send a natural-language message to the agent. The orchestrator "
+        "processes the message, executing automatic tools directly and "
+        "persisting approval requests for approval-required actions. "
+        "Supply an Idempotency-Key header to safely retry requests."
+    ),
+    responses={
+        200: {"description": "Chat response (completed, approval_required, etc.)"},
+        401: {
+            "model": ErrorResponse,
+            "description": "Authentication required",
+        },
+        403: {
+            "model": ErrorResponse,
+            "description": "Not authorized to access this conversation",
+        },
+        409: {
+            "model": ErrorResponse,
+            "description": "Conversation conflict or idempotency key mismatch",
+        },
+        422: {"description": "Request validation failed"},
+        500: {
+            "model": ErrorResponse,
+            "description": "Unexpected internal error",
+        },
+    },
+)
+async def chat(
+    *,
+    current_user: Annotated[User, Depends(get_current_user)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    approval_service: Annotated[ApprovalService, Depends(get_approval_service)],
+    execution_coordinator: Annotated[ExecutionCoordinator, Depends(get_execution_coordinator)],
+    conversation_repository: Annotated[
+        ConversationRepository, Depends(get_conversation_repository)
+    ],
+    idempotency_repository: Annotated[IdempotencyRepository, Depends(get_idempotency_repository)],
+    orchestrator: Annotated[AgentOrchestrator, Depends(get_agent_orchestrator)],
+    deferred_execution_service: Annotated[
+        DeferredExecutionService, Depends(get_deferred_execution_service)
+    ],
+    body: Annotated[dict[str, Any], Body(embed=False)],
+    idempotency_key: Annotated[str | None, Header()] = None,
+) -> dict[str, Any]:
+    """Handle chat request with full error handling."""
+    try:
+        return await _chat_handler(
+            current_user=current_user,
+            settings=settings,
+            approval_service=approval_service,
+            execution_coordinator=execution_coordinator,
+            conversation_repository=conversation_repository,
+            idempotency_repository=idempotency_repository,
+            orchestrator=orchestrator,
+            deferred_execution_service=deferred_execution_service,
+            body=body,
+            idempotency_key=idempotency_key,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Unhandled error in chat endpoint: %s", str(exc))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+
+
+async def _chat_handler(
+    *,
+    current_user: Annotated[User, Depends(get_current_user)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    approval_service: Annotated[ApprovalService, Depends(get_approval_service)],
+    execution_coordinator: Annotated[ExecutionCoordinator, Depends(get_execution_coordinator)],
+    conversation_repository: Annotated[
+        ConversationRepository, Depends(get_conversation_repository)
+    ],
+    idempotency_repository: Annotated[IdempotencyRepository, Depends(get_idempotency_repository)],
+    orchestrator: Annotated[AgentOrchestrator, Depends(get_agent_orchestrator)],
+    deferred_execution_service: Annotated[
+        DeferredExecutionService, Depends(get_deferred_execution_service)
+    ],
+    body: Annotated[dict[str, Any], Body(embed=False)],
+    idempotency_key: Annotated[str | None, Header()] = None,
+) -> dict[str, Any]:
+    message = body.get("message")
+    if not isinstance(message, str) or not message.strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="message is required and must be a non-empty string",
+        )
+
+    conversation_id = body.get("conversation_id")
+
+    # Idempotency: check if this exact request was already processed.
+    if idempotency_key is not None:
+        request_hash = compute_request_hash(
+            "POST", "/api/v1/chat", {"message": message, "conversation_id": conversation_id}
+        )
+        cached = await idempotency_repository.lookup(
+            idempotency_key, current_user.user_id, request_hash
+        )
+        if cached is not None:
+            return cached
+
+    # Load or create conversation.
+    if conversation_id is not None:
+        conversation = await conversation_repository.get_conversation(
+            conversation_id, owner_id=current_user.user_id
+        )
+        if conversation is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Conversation not found or not owned by you",
+            )
+    else:
+        conversation = await conversation_repository.create_conversation(
+            owner_id=current_user.user_id
+        )
+        conversation_id = conversation.conversation_id
+
+    # Append user message to conversation.
+    conversation = await conversation_repository.append_message(
+        conversation_id=conversation_id,
+        owner_id=current_user.user_id,
+        role="user",
+        content=message,
+        expected_version=conversation.version,
+    )
+
+    # Resume eligible deferred READ + NONE calls from previous batches.
+    # Deferred calls execute only after their associated approval batch
+    # reaches terminal success (all approved + completed). Fail closed.
+    deferred_execution_results: list[dict[str, Any]] = []
+    if conversation.deferred_calls:
+        (
+            _,
+            deferred_execution_results,
+        ) = await deferred_execution_service.resume_eligible_deferred_calls(
+            conversation_id=conversation_id,
+            owner_id=current_user.user_id,
+        )
+
+    # Append tool result messages for successfully executed deferred calls.
+    for exec_result in deferred_execution_results:
+        conversation = await conversation_repository.append_message(
+            conversation_id=conversation_id,
+            owner_id=current_user.user_id,
+            role="tool",
+            tool_call_id=exec_result["tool_call_id"],
+            content=json.dumps(
+                {
+                    "success": exec_result["success"],
+                    "data": exec_result["data"],
+                    "error": exec_result["error"],
+                    "tool_name": exec_result["tool_name"],
+                    "deferred_executed": exec_result["deferred_executed"],
+                }
+            ),
+            expected_version=conversation.version,
+        )
+
+    # Generate a batch ID for correlating deferred calls with approvals
+    # from this request's LLM tool-call batch.
+    batch_id = uuid4().hex[:16]
+
+    # Build conversation history for the orchestrator.
+    conversation_history = [
+        {
+            "role": m.role,
+            "content": m.content,
+            "tool_calls": m.tool_calls,
+            "tool_call_id": m.tool_call_id,
+        }
+        for m in conversation.messages
+    ]
+
+    # Invoke the orchestrator with the batch ID for deferred-call correlation.
+    result: AgentResult = await orchestrator.execute(
+        user_message=message,
+        conversation_history=conversation_history,
+        owner_id=current_user.user_id,
+        batch_id=batch_id,
+    )
+
+    # Persist newly generated deferred calls from the orchestrator.
+    if result.deferred_calls:
+        conversation = await conversation_repository.update_deferred_calls(
+            conversation_id=conversation_id,
+            owner_id=current_user.user_id,
+            deferred_calls=result.deferred_calls,
+            expected_version=conversation.version,
+        )
+
+    # Persist orchestrator output to conversation.
+    # Append assistant message.
+    assistant_content = result.final_response
+    conversation = await conversation_repository.append_message(
+        conversation_id=conversation_id,
+        owner_id=current_user.user_id,
+        role="assistant",
+        content=assistant_content,
+        expected_version=conversation.version,
+    )
+
+    # Determine response type.
+    if result.status == "pending_approval":
+        response_type = "approval_required"
+    elif result.status == "max_iterations_reached":
+        response_type = "max_iterations_reached"
+    elif result.status == "error":
+        response_type = "failed"
+    else:
+        response_type = "completed"
+
+    response_body: dict[str, Any] = {
+        "type": response_type,
+        "conversation_id": conversation_id,
+        "conversation_version": conversation.version,
+        "message": assistant_content,
+        "status": result.status,
+        "iterations": result.iterations,
+    }
+
+    if result.pending_actions:
+        response_body["pending_approvals"] = [
+            {
+                "approval_id": pa.approval_id,
+                "tool_name": pa.tool_name,
+                "arguments": pa.arguments,
+                "permission": pa.permission,
+                "approval_requirement": pa.approval_requirement,
+                "reason": pa.reason,
+            }
+            for pa in result.pending_actions
+        ]
+
+    if result.tool_executions:
+        response_body["tool_executions"] = [
+            {
+                "tool_name": te.tool_name,
+                "arguments": te.arguments,
+                "success": te.success,
+                "result_data": te.result_data,
+                "error": te.error,
+            }
+            for te in result.tool_executions
+        ]
+
+    if result.error:
+        response_body["error"] = result.error
+
+    # Cache response for idempotency.
+    if idempotency_key is not None:
+        await idempotency_repository.store(
+            key=idempotency_key,
+            owner_id=current_user.user_id,
+            request_hash=request_hash,
+            response=response_body,
+        )
+
+    return response_body
+
+
+@router.get(
+    "/{conversation_id}",
+    status_code=status.HTTP_200_OK,
+    summary="Get conversation state",
+    description="Return the current state of a conversation owned by the caller.",
+    responses={
+        200: {"description": "Conversation state"},
+        401: {
+            "model": ErrorResponse,
+            "description": "Authentication required",
+        },
+        403: {
+            "model": ErrorResponse,
+            "description": "Not authorized to access this conversation",
+        },
+        404: {
+            "model": ErrorResponse,
+            "description": "Conversation not found",
+        },
+        500: {
+            "model": ErrorResponse,
+            "description": "Unexpected internal error",
+        },
+    },
+)
+async def get_conversation(
+    *,
+    current_user: Annotated[User, Depends(get_current_user)],
+    conversation_repository: Annotated[
+        ConversationRepository, Depends(get_conversation_repository)
+    ],
+    conversation_id: Annotated[str, Path()],
+) -> dict[str, Any]:
+    """Get conversation state by ID."""
+    conversation = await conversation_repository.get_conversation(
+        conversation_id, owner_id=current_user.user_id
+    )
+    if conversation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Conversation not found or not owned by you",
+        )
+
+    return {
+        "conversation_id": conversation.conversation_id,
+        "owner_id": conversation.owner_id,
+        "status": conversation.status.value,
+        "version": conversation.version,
+        "created_at": conversation.created_at.isoformat(),
+        "updated_at": conversation.updated_at.isoformat(),
+        "messages": [
+            {
+                "role": m.role,
+                "content": m.content,
+                "tool_calls": m.tool_calls,
+                "tool_call_id": m.tool_call_id,
+                "created_at": m.created_at.isoformat(),
+            }
+            for m in conversation.messages
+        ],
+    }
+
+
+__all__ = ["router"]

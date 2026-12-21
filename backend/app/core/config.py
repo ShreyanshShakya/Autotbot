@@ -20,9 +20,9 @@ class Settings(BaseSettings):
     # Application
     app_name: str = Field(default="Autobot", description="Application name")
     app_env: Literal["development", "staging", "production"] = Field(
-        default="development", description="Application environment"
+        default="staging", description="Application environment"
     )
-    debug: bool = Field(default=True, description="Enable debug mode")
+    debug: bool = Field(default=False, description="Enable debug mode")
 
     # API Server
     api_host: str = Field(default="0.0.0.0", description="API host address")
@@ -51,6 +51,18 @@ class Settings(BaseSettings):
         default=5000, ge=0, description="SQLite busy timeout in milliseconds"
     )
 
+    # Authentication Configuration
+    auth_secret_key: str = Field(
+        default="dev-insecure-secret-change-me",
+        description="Secret key for signing JWT access tokens",
+    )
+    auth_algorithm: str = Field(default="HS256", description="JWT signing algorithm")
+    auth_access_token_expire_minutes: int = Field(
+        default=30, ge=1, description="Access token lifetime in minutes"
+    )
+    auth_issuer: str = Field(default="autobot", description="JWT issuer claim")
+    auth_audience: str = Field(default="autobot-api", description="JWT audience claim")
+
     @property
     def is_development(self) -> bool:
         """Check if running in development environment."""
@@ -61,11 +73,46 @@ class Settings(BaseSettings):
         """Check if OpenRouter credentials are configured."""
         return bool(self.openrouter_api_key and self.openrouter_api_key.strip())
 
+    @property
+    def auth_secret_is_insecure(self) -> bool:
+        """Whether the signing secret is the insecure development default."""
+        return self.auth_secret_key == "dev-insecure-secret-change-me"
+
 
 @lru_cache
 def get_settings() -> Settings:
     """Get cached settings instance."""
     return Settings()
+
+
+# Known placeholder/insecure secret values that must be rejected.
+# Note: "dev-insecure-secret-change-me" is intentionally NOT here because it is
+# caught by the auth_secret_is_insecure check with a more specific message.
+_INSECURE_SECRET_PLACEHOLDERS = frozenset(
+    {
+        "change-me",
+        "changeme",
+        "change me",
+        "secret",
+        "password",
+        "your-secret-key",
+        "your_secret_key",
+        "replace-me",
+        "replaceme",
+        "replace me",
+        "default-secret",
+        "default_secret",
+        "insecure",
+        "test",
+        "example",
+        "sample",
+        "placeholder",
+        "insert-secret-here",
+        "insert secret here",
+    }
+)
+
+_MIN_SECRET_LENGTH = 32
 
 
 def validate_critical_config(settings: Settings) -> None:
@@ -75,8 +122,36 @@ def validate_critical_config(settings: Settings) -> None:
         settings: Application settings instance.
 
     Raises:
-        ValueError: If critical configuration is missing for enabled features.
+        ValueError: If critical configuration is missing for enabled features,
+            or if the signing secret is insecure (default, empty, placeholder,
+            or too short) in production.
     """
-    # Only validate OpenRouter config when agent functionality is actually used
-    # This allows the API to start without credentials for health checks
-    pass
+    secret = settings.auth_secret_key
+
+    # Reject empty secrets.
+    if not secret or not secret.strip():
+        raise ValueError("AUTH_SECRET_KEY must be set to a non-empty value in production.")
+
+    # Only enforce production-grade secrets when running in production mode.
+    if settings.app_env != "production":
+        return
+
+    if secret in _INSECURE_SECRET_PLACEHOLDERS:
+        raise ValueError(
+            "Refusing to start in production with a placeholder "
+            "auth_secret_key. Set AUTOBOT_AUTH_SECRET_KEY to a strong, "
+            "random value before deploying."
+        )
+
+    if settings.auth_secret_is_insecure:
+        raise ValueError(
+            "Refusing to start in production with the default insecure "
+            "auth_secret_key. Set AUTOBOT_AUTH_SECRET_KEY to a strong, "
+            "random value before deploying."
+        )
+
+    if len(secret) < _MIN_SECRET_LENGTH:
+        raise ValueError(
+            f"AUTH_SECRET_KEY must be at least {_MIN_SECRET_LENGTH} "
+            f"characters long in production. Current length: {len(secret)}."
+        )

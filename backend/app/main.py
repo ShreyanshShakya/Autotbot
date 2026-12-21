@@ -9,14 +9,19 @@ from fastapi import FastAPI
 
 from app.api.errors import register_exception_handlers
 from app.api.routes.approvals import router as approvals_router
+from app.api.routes.auth import router as auth_router
+from app.api.routes.chat import router as chat_router
 from app.api.routes.health import router as health_router
+from app.approval.deferred_service import DeferredExecutionService
 from app.approval.execution import ExecutionCoordinator
 from app.approval.service import ApprovalService
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, get_settings, validate_critical_config
 from app.database import Database
 from app.repositories.approval_repository import ApprovalRepository
 from app.repositories.audit_repository import AuditRepository
+from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.execution_repository import ExecutionRepository
+from app.repositories.idempotency_repository import IdempotencyRepository
 from app.tools.registry import ToolRegistry, get_registry
 
 
@@ -37,6 +42,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     print(f"Starting {settings.app_name} v0.1.0")
     print(f"Environment: {settings.app_env}")
     print(f"Debug mode: {settings.debug}")
+
+    # Fail fast on invalid production configuration.
+    validate_critical_config(settings)
 
     configured_registry: ToolRegistry | None = app.state.configured_registry
     if configured_registry is None:
@@ -59,6 +67,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         approval_repository = ApprovalRepository(database)
         execution_repository = ExecutionRepository(database)
         audit_repository = AuditRepository(database)
+        conversation_repository = ConversationRepository(database)
+        idempotency_repository = IdempotencyRepository(database)
         approval_service = ApprovalService(approval_repository, registry)
         execution_coordinator = ExecutionCoordinator(
             approval_repository,
@@ -70,8 +80,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.approval_repository = approval_repository
         app.state.execution_repository = execution_repository
         app.state.audit_repository = audit_repository
+        app.state.conversation_repository = conversation_repository
+        app.state.idempotency_repository = idempotency_repository
         app.state.approval_service = approval_service
         app.state.execution_coordinator = execution_coordinator
+        app.state.deferred_execution_service = DeferredExecutionService(
+            conversation_repository,
+            approval_repository,
+            registry,
+        )
 
         yield
     finally:
@@ -113,6 +130,8 @@ def create_app(
 
     # Register routers
     app.include_router(health_router, prefix="/api/v1")
+    app.include_router(auth_router, prefix="/api/v1")
+    app.include_router(chat_router, prefix="/api/v1")
     app.include_router(approvals_router, prefix="/api/v1")
 
     return app
