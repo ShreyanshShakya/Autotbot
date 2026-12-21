@@ -72,3 +72,35 @@ class TestValidateCriticalConfig:
         )
         # Should not raise
         validate_critical_config(settings)
+
+
+class TestEnvironmentDefaults:
+    """Environment selection must fail safely."""
+
+    def test_default_environment_is_staging_not_development(self) -> None:
+        """Unspecified APP_ENV must default to staging, never development."""
+        settings = Settings()
+        assert settings.app_env == "staging"
+
+    def test_default_debug_is_false(self) -> None:
+        """Debug mode must be disabled by default."""
+        settings = Settings()
+        assert settings.debug is False
+
+    def test_explicit_development_environment(self) -> None:
+        """Explicitly configured development is allowed for local workflows."""
+        settings = Settings(app_env="development")
+        assert settings.app_env == "development"
+        assert settings.is_development
+
+    def test_staging_is_not_development(self) -> None:
+        """Staging environment is not development mode."""
+        settings = Settings(app_env="staging")
+        assert settings.app_env == "staging"
+        assert not settings.is_development
+
+    def test_production_is_not_development(self) -> None:
+        """Production environment is not development mode."""
+        settings = Settings(app_env="production")
+        assert settings.app_env == "production"
+        assert not settings.is_development

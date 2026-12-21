@@ -20,9 +20,9 @@ class Settings(BaseSettings):
     # Application
     app_name: str = Field(default="Autobot", description="Application name")
     app_env: Literal["development", "staging", "production"] = Field(
-        default="development", description="Application environment"
+        default="staging", description="Application environment"
     )
-    debug: bool = Field(default=True, description="Enable debug mode")
+    debug: bool = Field(default=False, description="Enable debug mode")
 
     # API Server
     api_host: str = Field(default="0.0.0.0", description="API host address")
@@ -56,18 +56,12 @@ class Settings(BaseSettings):
         default="dev-insecure-secret-change-me",
         description="Secret key for signing JWT access tokens",
     )
-    auth_algorithm: str = Field(
-        default="HS256", description="JWT signing algorithm"
-    )
+    auth_algorithm: str = Field(default="HS256", description="JWT signing algorithm")
     auth_access_token_expire_minutes: int = Field(
         default=30, ge=1, description="Access token lifetime in minutes"
     )
-    auth_issuer: str = Field(
-        default="autobot", description="JWT issuer claim"
-    )
-    auth_audience: str = Field(
-        default="autobot-api", description="JWT audience claim"
-    )
+    auth_issuer: str = Field(default="autobot", description="JWT issuer claim")
+    auth_audience: str = Field(default="autobot-api", description="JWT audience claim")
 
     @property
     def is_development(self) -> bool:
@@ -136,9 +130,7 @@ def validate_critical_config(settings: Settings) -> None:
 
     # Reject empty secrets.
     if not secret or not secret.strip():
-        raise ValueError(
-            "AUTH_SECRET_KEY must be set to a non-empty value in production."
-        )
+        raise ValueError("AUTH_SECRET_KEY must be set to a non-empty value in production.")
 
     # Only enforce production-grade secrets when running in production mode.
     if settings.app_env != "production":
