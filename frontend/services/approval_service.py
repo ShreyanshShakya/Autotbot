@@ -326,6 +326,49 @@ class ApprovalService:
             reconciliation_notes=payload.get("reconciliation_notes"),
         )
 
+    def _reconcile_execution_outcome(
+        self,
+        approval_id: str,
+        *,
+        bearer_token: str | None,
+        cause: Exception,
+    ) -> ApprovalResult:
+        """Resolve an ambiguous execute response from persisted backend state."""
+        try:
+            current = self.get_by_id(approval_id, bearer_token=bearer_token)
+        except APIAuthenticationError:
+            # The UI must still be able to clear an expired session.
+            raise
+        except ApprovalServiceError:
+            current = None
+
+        known_statuses = {
+            "pending",
+            "approved",
+            "rejected",
+            "expired",
+            "executing",
+            "completed",
+            "failed",
+            "requires_reconciliation",
+        }
+        if current is not None and current.status in known_statuses:
+            return ApprovalResult(
+                approval_id=current.approval_id,
+                tool_name=current.tool_name,
+                status=current.status,
+                execution_result=current.execution_result,
+                execution_error=current.execution_error,
+                executed_at=current.executed_at,
+                reconciliation_notes=current.reconciliation_notes,
+            )
+
+        raise ApprovalError(
+            "Execution outcome is not confirmed by the backend. "
+            "Do not retry automatically; refresh the approval state before "
+            "deciding whether another execution attempt is safe."
+        ) from cause
+
     def execute(
         self,
         approval_id: str,
@@ -358,46 +401,19 @@ class ApprovalService:
                 "Authentication failed: invalid or expired token"
             ) from exc
         except APIClientError as exc:
-            # A 409/500 or transport failure can occur after the coordinator
-            # has persisted an execution outcome. Reconcile from the
-            # owner-scoped read endpoint before presenting a generic failure.
-            try:
-                current = self.get_by_id(approval_id, bearer_token=bearer_token)
-            except APIAuthenticationError:
-                raise
-            except ApprovalServiceError:
-                current = None
-
-            if current is not None and current.status in {
-                "pending",
-                "approved",
-                "rejected",
-                "expired",
-                "executing",
-                "completed",
-                "failed",
-                "requires_reconciliation",
-            }:
-                return ApprovalResult(
-                    approval_id=current.approval_id,
-                    tool_name=current.tool_name,
-                    status=current.status,
-                    execution_result=current.execution_result,
-                    execution_error=current.execution_error,
-                    executed_at=current.executed_at,
-                    reconciliation_notes=current.reconciliation_notes,
-                )
-
-            raise ApprovalError(
-                "Execution outcome is not confirmed by the backend. "
-                "Do not retry automatically; refresh the approval state before "
-                "deciding whether another execution attempt is safe."
-            ) from exc
+            # The coordinator may persist an outcome before returning an error.
+            return self._reconcile_execution_outcome(
+                approval_id, bearer_token=bearer_token, cause=exc
+            )
 
         try:
             payload = response.json()
         except ValueError as exc:
-            raise ApprovalError("Invalid execution response from backend") from exc
+            # A malformed 2xx body is also ambiguous: execution may already
+            # have completed, so consult the owner-scoped persisted record.
+            return self._reconcile_execution_outcome(
+                approval_id, bearer_token=bearer_token, cause=exc
+            )
 
         return ApprovalResult(
             approval_id=payload.get("id", payload.get("approval_id", approval_id)),
