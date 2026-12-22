@@ -52,8 +52,7 @@ def _make_connection(
 class TestGoogleCredentialManager:
     """Tests for Fernet-based credential encryption."""
 
-    def test_encrypt_decrypt_roundtrip(self, tmp_path: Any
-    ) -> None:
+    def test_encrypt_decrypt_roundtrip(self, tmp_path: Any) -> None:
         settings = _make_settings(tmp_path)
         manager = GoogleCredentialManager(settings)
 
@@ -73,16 +72,14 @@ class TestGoogleCredentialManager:
         decrypted = manager.decrypt(token)
         assert decrypted == credentials
 
-    def test_invalid_token_rejected(self, tmp_path: Any
-    ) -> None:
+    def test_invalid_token_rejected(self, tmp_path: Any) -> None:
         settings = _make_settings(tmp_path)
         manager = GoogleCredentialManager(settings)
 
         with pytest.raises(GoogleCredentialsError, match="invalid or has been tampered"):
             manager.decrypt("invalid-token-string")
 
-    def test_tampered_token_rejected(self, tmp_path: Any
-    ) -> None:
+    def test_tampered_token_rejected(self, tmp_path: Any) -> None:
         settings = _make_settings(tmp_path)
         manager = GoogleCredentialManager(settings)
 
@@ -92,8 +89,7 @@ class TestGoogleCredentialManager:
         with pytest.raises(GoogleCredentialsError, match="invalid or has been tampered"):
             manager.decrypt(tampered)
 
-    def test_decrypt_non_dict_payload_rejected(self, tmp_path: Any
-    ) -> None:
+    def test_decrypt_non_dict_payload_rejected(self, tmp_path: Any) -> None:
         settings = _make_settings(tmp_path)
         manager = GoogleCredentialManager(settings)
 
@@ -108,8 +104,7 @@ class TestGoogleCredentialManager:
         with pytest.raises(GoogleCredentialsError, match="not a JSON object"):
             manager.decrypt(token)
 
-    def test_missing_encryption_key_rejected(self, tmp_path: Any
-    ) -> None:
+    def test_missing_encryption_key_rejected(self, tmp_path: Any) -> None:
         settings = Settings(
             database_path=str(tmp_path / "google.db"),
             app_env="development",
@@ -118,8 +113,7 @@ class TestGoogleCredentialManager:
         with pytest.raises(CredentialEncryptionKeyError, match="must be set"):
             GoogleCredentialManager(settings)
 
-    def test_insecure_encryption_key_rejected(self, tmp_path: Any
-    ) -> None:
+    def test_insecure_encryption_key_rejected(self, tmp_path: Any) -> None:
         settings = Settings(
             database_path=str(tmp_path / "google.db"),
             app_env="development",
@@ -128,8 +122,7 @@ class TestGoogleCredentialManager:
         with pytest.raises(CredentialEncryptionKeyError, match="insecure"):
             GoogleCredentialManager(settings)
 
-    def test_invalid_key_format_rejected(self, tmp_path: Any
-    ) -> None:
+    def test_invalid_key_format_rejected(self, tmp_path: Any) -> None:
         settings = Settings(
             database_path=str(tmp_path / "google.db"),
             app_env="development",
@@ -138,8 +131,7 @@ class TestGoogleCredentialManager:
         with pytest.raises(CredentialEncryptionKeyError, match="base64-encoded 32-byte"):
             GoogleCredentialManager(settings)
 
-    def test_is_configured(self, tmp_path: Any
-    ) -> None:
+    def test_is_configured(self, tmp_path: Any) -> None:
         settings = _make_settings(tmp_path)
         manager = GoogleCredentialManager(settings)
         assert manager.is_configured()

@@ -95,8 +95,12 @@ class TestTokenManager:
             "expires_in": 3600,
         }
         connection = await _store_connection(
-            repo, cm, "user-0000000000000001",
-            "google-account-0000000000000001", credentials, future,
+            repo,
+            cm,
+            "user-0000000000000001",
+            "google-account-0000000000000001",
+            credentials,
+            future,
         )
 
         result = await tm.get_valid_credentials(connection.user_id)
@@ -116,8 +120,12 @@ class TestTokenManager:
             "expires_in": 3600,
         }
         connection = await _store_connection(
-            repo, cm, "user-0000000000000001",
-            "google-account-0000000000000001", credentials, past,
+            repo,
+            cm,
+            "user-0000000000000001",
+            "google-account-0000000000000001",
+            credentials,
+            past,
         )
 
         mock_response = httpx.Response(
@@ -129,9 +137,7 @@ class TestTokenManager:
             },
         )
 
-        with patch.object(
-            tm._http_client, "post", new=AsyncMock(return_value=mock_response)
-        ):
+        with patch.object(tm._http_client, "post", new=AsyncMock(return_value=mock_response)):
             result = await tm.get_valid_credentials(connection.user_id)
 
         assert result["access_token"] == "new-access-token"
@@ -149,8 +155,12 @@ class TestTokenManager:
             "expires_in": 3600,
         }
         connection = await _store_connection(
-            repo, cm, "user-0000000000000001",
-            "google-account-0000000000000001", credentials, past,
+            repo,
+            cm,
+            "user-0000000000000001",
+            "google-account-0000000000000001",
+            credentials,
+            past,
         )
 
         mock_response = httpx.Response(
@@ -158,9 +168,10 @@ class TestTokenManager:
             json={"error": "invalid_grant", "error_description": "Token revoked"},
         )
 
-        with patch.object(
-            tm._http_client, "post", new=AsyncMock(return_value=mock_response)
-        ), pytest.raises(GoogleConnectionRevokedError):
+        with (
+            patch.object(tm._http_client, "post", new=AsyncMock(return_value=mock_response)),
+            pytest.raises(GoogleConnectionRevokedError),
+        ):
             await tm.get_valid_credentials(connection.user_id)
 
         fetched = await repo.get_by_id(connection.id, user_id=connection.user_id)
@@ -168,16 +179,12 @@ class TestTokenManager:
         assert fetched.status == GoogleConnectionStatus.REVOKED
 
     @pytest.mark.asyncio
-    async def test_connection_not_found(
-        self, tm: TokenManager
-    ) -> None:
+    async def test_connection_not_found(self, tm: TokenManager) -> None:
         with pytest.raises(GoogleConnectionNotFoundError):
             await tm.get_valid_credentials("nonexistent-user")
 
     @pytest.mark.asyncio
-    async def test_user_isolation(
-        self, tm: TokenManager, repo: GoogleConnectionRepository
-    ) -> None:
+    async def test_user_isolation(self, tm: TokenManager, repo: GoogleConnectionRepository) -> None:
         cm = tm._credential_manager
 
         future = datetime.now(UTC) + timedelta(hours=1)
@@ -187,8 +194,12 @@ class TestTokenManager:
             "expires_in": 3600,
         }
         await _store_connection(
-            repo, cm, "user-0000000000000001",
-            "google-account-0000000000000001", credentials, future,
+            repo,
+            cm,
+            "user-0000000000000001",
+            "google-account-0000000000000001",
+            credentials,
+            future,
         )
 
         with pytest.raises(GoogleConnectionNotFoundError):
@@ -207,8 +218,12 @@ class TestTokenManager:
             "expires_in": 3600,
         }
         connection = await _store_connection(
-            repo, cm, "user-0000000000000001",
-            "google-account-0000000000000001", credentials, past,
+            repo,
+            cm,
+            "user-0000000000000001",
+            "google-account-0000000000000001",
+            credentials,
+            past,
         )
 
         call_count = 0
@@ -250,8 +265,12 @@ class TestTokenManager:
             "expires_in": 3600,
         }
         connection = await _store_connection(
-            repo, cm, "user-0000000000000001",
-            "google-account-0000000000000001", credentials, past,
+            repo,
+            cm,
+            "user-0000000000000001",
+            "google-account-0000000000000001",
+            credentials,
+            past,
         )
 
         with pytest.raises(TokenManagerError, match="No refresh token"):
