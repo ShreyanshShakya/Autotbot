@@ -83,6 +83,12 @@ class _RecordingTool(BaseTool):
             raise self._exception
         return self._result
 
+    def validate_arguments(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Test mock accepts all arguments without schema restriction."""
+        if not isinstance(arguments, dict):
+            raise ValueError("Tool arguments must be an object")
+        return dict(arguments)
+
 
 class _SheetsReadTool(BaseTool):
     """Mock READ + NONE tool for Google Sheets."""
@@ -355,40 +361,53 @@ class TestSheetsE2E:
             ),
         ]
 
-        # Use same database path across two app instances
-        db_path = str(tmp_path / "sheets-restart.db")
-        settings = _make_google_settings(tmp_path)
-        settings.database_path = db_path
+        # Mock LLM client (avoid real OpenAI calls)
+        llm_patch = patch.object(LLMClient, "chat_completion", new_callable=AsyncMock)
+        mock_chat = llm_patch.start()
+        mock_chat.side_effect = list(llm_responses) + [
+            LLMResponse(content="Done.", tool_calls=None, finish_reason="stop")
+        ] * 10
+        mock_is_configured = patch.object(LLMClient, "is_configured", return_value=True)
+        mock_is_configured.start()
 
-        # First app instance
-        registry = __import__("app.tools.registry", fromlist=["ToolRegistry"]).ToolRegistry()
-        registry.register(sheets_tool)
-        app1 = create_app(settings=settings, registry=registry)
-        app1.dependency_overrides[get_current_user] = lambda: User(
-            user_id="user-0000000000000001", active=True, role="user"
-        )
+        try:
+            # Use same database path across two app instances
+            db_path = str(tmp_path / "sheets-restart.db")
+            settings = _make_google_settings(tmp_path)
+            settings.database_path = db_path
 
-        with TestClient(app1, raise_server_exceptions=False) as client:
-            resp = client.post(
-                "/api/v1/chat",
-                json={"message": "Read restart spreadsheet"},
+            # First app instance
+            registry = __import__("app.tools.registry", fromlist=["ToolRegistry"]).ToolRegistry()
+            registry.register(sheets_tool)
+            app1 = create_app(settings=settings, registry=registry)
+            app1.dependency_overrides[get_current_user] = lambda: User(
+                user_id="user-0000000000000001", active=True, role="user"
             )
-            assert resp.status_code == 200
-            body = resp.json()
-            assert body["type"] == "completed"
-            conversation_id = body["conversation_id"]
 
-        # Second app instance: restart with same DB
-        app2 = create_app(settings=settings, registry=registry)
-        app2.dependency_overrides[get_current_user] = lambda: User(
-            user_id="user-0000000000000001", active=True, role="user"
-        )
+            with TestClient(app1, raise_server_exceptions=False) as client:
+                resp = client.post(
+                    "/api/v1/chat",
+                    json={"message": "Read restart spreadsheet"},
+                )
+                assert resp.status_code == 200
+                body = resp.json()
+                assert body["type"] == "completed"
+                conversation_id = body["conversation_id"]
 
-        with TestClient(app2, raise_server_exceptions=False) as client:
-            get_resp = client.get(f"/api/v1/chat/{conversation_id}")
-            assert get_resp.status_code == 200
-            conv = get_resp.json()
-            assert conv["conversation_id"] == conversation_id
+            # Second app instance: restart with same DB
+            app2 = create_app(settings=settings, registry=registry)
+            app2.dependency_overrides[get_current_user] = lambda: User(
+                user_id="user-0000000000000001", active=True, role="user"
+            )
+
+            with TestClient(app2, raise_server_exceptions=False) as client:
+                get_resp = client.get(f"/api/v1/chat/{conversation_id}")
+                assert get_resp.status_code == 200
+                conv = get_resp.json()
+                assert conv["conversation_id"] == conversation_id
+        finally:
+            mock_is_configured.stop()
+            llm_patch.stop()
 
 
 # ---------------------------------------------------------------------------
