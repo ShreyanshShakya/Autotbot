@@ -103,6 +103,7 @@ class ChatService:
         message: str,
         conversation_id: str | None = None,
         bearer_token: str | None = None,
+        idempotency_key: str | None = None,
     ) -> ChatResult:
         """Send a chat message to the backend.
 
@@ -129,7 +130,7 @@ class ChatService:
         if not message or not message.strip():
             raise ChatError("message must not be empty")
 
-        idempotency_key = str(uuid.uuid4())
+        request_key = idempotency_key or str(uuid.uuid4())
 
         try:
             response = self._client.post(
@@ -139,7 +140,7 @@ class ChatService:
                     "conversation_id": conversation_id,
                 },
                 bearer_token=bearer_token,
-                extra_headers={"Idempotency-Key": idempotency_key},
+                extra_headers={"Idempotency-Key": request_key},
             )
         except APIAuthenticationError as exc:
             # Preserve HTTP 401 semantics while retaining the ChatError API.
