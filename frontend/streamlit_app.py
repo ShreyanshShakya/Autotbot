@@ -1,17 +1,60 @@
-"""Autobot Streamlit frontend — main entry point.
+"""Autobot Streamlit frontend — authenticated chat and approval workspace.
 
-M3.2 adds authentication and user session lifecycle:
+The frontend communicates with the FastAPI backend through HTTP services.
+The backend remains authoritative for authentication, conversation history,
+approval ownership, lifecycle transitions, and execution outcomes. Google
+Workspace OAuth backend routes exist, but browser-facing connection UX is
+not yet implemented in this frontend.
+"""
 
-- Login page (development mode only) via POST /api/v1/auth/token
-- Current-user verification via GET /api/v1/auth/me
-- Session persistence across Streamlit reruns via session state
-- Automatic session invalidation on HTTP 401 responses
-- Logout via state.clear_session()
-- User profile display in the sidebar
+from __future__ import annotations
 
-Authentication, chat, approvals, and Google Workspace UI beyond the
-login/verification surface are intentionally not implemented in this
-milestone.
+from datetime import datetime, timezone
+import uuid
+
+import streamlit as st
+from services.api_client import (
+    APIAuthenticationError,
+    APIClient,
+    APIClientError,
+    APIConnectionError,
+    APITimeoutError,
+)
+from services.approval_service import ApprovalService, ApprovalServiceError
+from services.auth_service import AuthService, LoginError, TokenVerificationError
+from services.chat_service import ChatService, ChatServiceError
+from state import (
+    append_message,
+    clear_chat_submission,
+    clear_session,
+    get_access_token,
+    get_approval_action_results,
+    get_chat_submission,
+    get_conversation_id,
+    get_current_user,
+    get_history_loaded_conversation_id,
+    get_messages,
+    get_token_expires_at,
+    initialize_session_state,
+    is_authenticated,
+    is_token_expired,
+    replace_messages,
+    set_access_token,
+    set_approval_action_result,
+    set_chat_submission,
+    set_conversation_id,
+    set_current_user,
+    set_history_loaded_conversation_id,
+    set_pending_approvals,
+    set_token_expires_at,
+    set_token_received_at,
+)""Autobot Streamlit frontend — authenticated chat and approval workspace.
+
+The frontend communicates with the FastAPI backend through HTTP services.
+The backend remains authoritative for authentication, conversation history,
+approval ownership, lifecycle transitions, and execution outcomes. Google
+Workspace OAuth backend routes exist, but browser-facing connection UX is
+not yet implemented in this frontend.
 """
 
 from __future__ import annotations
@@ -490,7 +533,9 @@ def _render_approval_panel(approval_service: ApprovalService) -> None:
                         st.error(f"Failed to execute: {exc}")
 
 
-def _render_approval_action_results(approval_service: ApprovalService | None = None) -> None:
+def _render_approval_action_results(
+    approval_service: ApprovalService | None = None,
+) -> None:
     """Render persisted approval outcomes after Streamlit reruns."""
     results = get_approval_action_results()
     if not results:
