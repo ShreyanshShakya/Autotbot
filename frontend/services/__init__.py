@@ -1,0 +1,73 @@
+"""Service package for the Autobot frontend."""
+
+from .api_client import (
+    APIAuthenticationError,
+    APIAuthorizationError,
+    APIBadRequestError,
+    APIClient,
+    APIClientError,
+    APIConflictError,
+    APIConnectionError,
+    APINotFoundError,
+    APIRateLimitError,
+    APIServerError,
+    APITimeoutError,
+    APIValidationError,
+)
+from .approval_service import (
+    APPROVALS_PATH,
+    ApprovalError,
+    ApprovalRequest,
+    ApprovalResult,
+    ApprovalService,
+    ApprovalServiceError,
+)
+from .auth_service import (
+    CURRENT_USER_PATH,
+    LOGIN_PATH,
+    AuthenticationServiceError,
+    AuthResult,
+    AuthService,
+    LoginError,
+    TokenVerificationError,
+)
+from .chat_service import (
+    CHAT_PATH,
+    ChatError,
+    ChatMessage,
+    ChatResult,
+    ChatService,
+)
+
+__all__ = [
+    "APIClient",
+    "APIClientError",
+    "APIBadRequestError",
+    "APIAuthenticationError",
+    "APIAuthorizationError",
+    "APINotFoundError",
+    "APIConflictError",
+    "APIConnectionError",
+    "APIRateLimitError",
+    "APIServerError",
+    "APITimeoutError",
+    "APIValidationError",
+    "AuthResult",
+    "AuthService",
+    "AuthenticationServiceError",
+    "LoginError",
+    "TokenVerificationError",
+    "LOGIN_PATH",
+    "CURRENT_USER_PATH",
+    "ChatResult",
+    "ChatMessage",
+    "ChatService",
+    "ChatError",
+    "CHAT_PATH",
+    "ApprovalResult",
+    "ApprovalRequest",
+    "ApprovalService",
+    "ApprovalServiceError",
+    "ApprovalError",
+    "APPROVALS_PATH",
+]

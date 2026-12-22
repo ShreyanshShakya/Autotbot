@@ -1,0 +1,513 @@
+"""Autobot Streamlit frontend — main entry point.
+
+M3.2 adds authentication and user session lifecycle:
+
+- Login page (development mode only) via POST /api/v1/auth/token
+- Current-user verification via GET /api/v1/auth/me
+- Session persistence across Streamlit reruns via session state
+- Automatic session invalidation on HTTP 401 responses
+- Logout via state.clear_session()
+- User profile display in the sidebar
+
+Authentication, chat, approvals, and Google Workspace UI beyond the
+login/verification surface are intentionally not implemented in this
+milestone.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import streamlit as st
+from services.api_client import (
+    APIAuthenticationError,
+    APIClient,
+    APIClientError,
+    APIConnectionError,
+    APITimeoutError,
+)
+from services.approval_service import ApprovalService
+from services.auth_service import AuthService, LoginError, TokenVerificationError
+from services.chat_service import ChatService
+from state import (
+    append_message,
+    clear_session,
+    get_access_token,
+    get_conversation_id,
+    get_current_user,
+    get_messages,
+    get_pending_approvals,
+    get_token_expires_at,
+    initialize_session_state,
+    is_authenticated,
+    is_token_expired,
+    set_access_token,
+    set_conversation_id,
+    set_current_user,
+    set_pending_approvals,
+    set_token_expires_at,
+    set_token_received_at,
+)
+from utils.config import AppConfig
+
+PAGE_TITLE = "Autobot"
+PAGE_ICON = "🤖"
+
+
+def _render_sidebar() -> None:
+    """Render the sidebar navigation and connectivity status."""
+    with st.sidebar:
+        st.title(PAGE_TITLE)
+        st.caption("Secure AI Workspace Agent")
+
+        st.divider()
+        st.subheader("Navigation")
+        st.page_link("streamlit_app.py", label="System Status", icon="📊")
+
+        st.divider()
+        st.subheader("Session")
+        if is_authenticated():
+            user = get_current_user() or {}
+            st.success(f"Authenticated as {user.get('user_id', 'unknown')}")
+            st.caption(f"Role: {user.get('role', 'user')}")
+            expires_at = get_token_expires_at()
+            if expires_at:
+                st.caption(f"Token expires: {expires_at.isoformat()}")
+            if st.button("Logout", use_container_width=True):
+                clear_session()
+                st.rerun()
+        else:
+            st.info("Not authenticated")
+
+        st.divider()
+        st.subheader("Backend")
+        backend_url = st.text_input(
+            "Backend URL",
+            value=AppConfig.from_env().api_base_url,
+            help="URL of the running Autobot FastAPI backend",
+        )
+        if st.button("Check Connectivity", use_container_width=True):
+            _check_backend_connectivity(backend_url)
+
+
+def _check_backend_connectivity(base_url: str) -> None:
+    """Check backend connectivity and display the result."""
+    try:
+        client = APIClient(base_url=base_url, timeout_seconds=5.0)
+        response = client.health()
+        st.success(f"Backend reachable: {response.status_code}")
+        st.json(response.json())
+    except APIConnectionError as exc:
+        st.error(f"Cannot reach backend: {exc}")
+    except APITimeoutError as exc:
+        st.warning(f"Backend timed out: {exc}")
+    except APIClientError as exc:
+        st.error(f"Backend error: {exc}")
+
+
+def _render_login_form(auth_service: AuthService) -> None:
+    """Render the development-mode login form.
+
+    This is the only entry point for authentication in M3.2. Production
+    login is not supported.
+    """
+    st.title("🔐 Login")
+    st.caption("Development authentication only")
+
+    st.warning(
+        "Development authentication only. Production login is not yet "
+        "supported. This endpoint issues a JWT for a caller-supplied user "
+        "ID and must not be exposed in production."
+    )
+
+    with st.form("login_form"):
+        user_id = st.text_input(
+            "User ID",
+            placeholder="Enter your user ID",
+            help="Development-only: any non-empty user ID is accepted",
+        )
+        submitted = st.form_submit_button("Login", use_container_width=True)
+
+    if submitted:
+        if not user_id or not user_id.strip():
+            st.error("User ID is required")
+            return
+
+        with st.spinner("Authenticating..."):
+            try:
+                auth_result = auth_service.login(user_id.strip())
+            except LoginError as exc:
+                st.error(f"Login failed: {exc}")
+                return
+            except TokenVerificationError as exc:
+                st.error(f"Login verification failed: {exc}")
+                return
+            except (APIConnectionError, APITimeoutError) as exc:
+                st.error(f"Cannot reach backend: {exc}")
+                return
+            except APIClientError as exc:
+                st.error(f"Login request failed: {exc}")
+                return
+
+        # Store the authenticated session.
+        set_access_token(auth_result.access_token)
+        set_current_user(
+            {
+                "user_id": auth_result.user_id,
+                "active": auth_result.active,
+                "role": auth_result.role,
+            }
+        )
+        set_token_received_at(datetime.now(timezone.utc))  # noqa: UP017
+        set_token_expires_at(auth_result.expires_at)
+
+        st.success(f"Logged in as {auth_result.user_id}")
+        st.rerun()
+
+
+def _render_auth_gate(auth_service: AuthService) -> str | None:
+    """Render the login page when unauthenticated, or return None if authenticated."""
+    if is_authenticated():
+        # Check token expiration; if expired, clear the session.
+        if is_token_expired():
+            clear_session()
+            st.warning("Your session has expired. Please log in again.")
+            st.rerun()
+        return None  # Authenticated: proceed to main shell
+
+    _render_login_form(auth_service)
+    return "login"  # Unauthenticated: stop here
+
+
+def _render_authenticated_shell(auth_service: AuthService) -> None:
+    """Render the authenticated application shell."""
+    user = get_current_user() or {}
+
+    st.title(f"{PAGE_ICON} {PAGE_TITLE}")
+    st.caption("Secure AI Workspace Agent — Streamlit Frontend (M3.3)")
+
+    # Authenticated user header
+    st.subheader("Authenticated Session")
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        st.metric("User ID", user.get("user_id", "unknown"))
+    with col2:
+        st.metric("Role", user.get("role", "user"))
+    with col3:
+        st.metric("Active", "Yes" if user.get("active") else "No")
+
+    expires_at = get_token_expires_at()
+    if expires_at:
+        st.caption(f"Token expires: {expires_at.isoformat()}")
+
+    st.divider()
+
+    # Build services from current settings and auth state
+    config = AppConfig.from_env()
+    client = APIClient.from_config(config, bearer_token=get_access_token())
+    chat_service = ChatService(client)
+    approval_service = ApprovalService(client)
+
+    # System status section
+    st.subheader("System Status")
+    try:
+        response = client.health()
+        st.success(f"Backend reachable (HTTP {response.status_code})")
+        st.json(response.json())
+    except APIAuthenticationError:
+        # HTTP 401: session expired or invalid token. Clear session and
+        # return to login.
+        st.error("Session expired or invalid token. Please log in again.")
+        clear_session()
+        st.rerun()
+    except APIConnectionError as exc:
+        st.error(f"Cannot reach backend: {exc}")
+    except APITimeoutError as exc:
+        st.warning(f"Backend request timed out: {exc}")
+    except APIClientError as exc:
+        st.error(f"Backend returned an error: {exc}")
+
+    st.divider()
+
+    # Chat interface
+    _render_chat_interface(auth_service, chat_service, approval_service)
+
+    st.divider()
+
+    # Approval panel
+    _render_approval_panel(approval_service)
+
+    st.divider()
+    st.caption(
+        "Frontend communicates exclusively through the backend REST API. "
+        "No direct database access. No secrets stored in this module."
+    )
+
+
+def _render_chat_interface(
+    auth_service: AuthService,
+    chat_service: ChatService,
+    approval_service: ApprovalService,
+) -> None:
+    """Render the chat interface for authenticated users.
+
+    Displays existing conversation messages and provides a chat input
+    for sending new messages to the backend. Handles message submission,
+    conversation ID tracking, and error display.
+    """
+    st.subheader("Chat")
+
+    # Display existing conversation messages
+    messages = get_messages()
+    if messages:
+        for message in messages:
+            role = message.get("role", "unknown")
+            content = message.get("content", "")
+            with st.chat_message(role):
+                st.write(content)
+    else:
+        st.caption("No conversation yet. Send a message to start.")
+
+    st.divider()
+
+    # Chat input
+    prompt = st.chat_input("Type a message...")
+
+    if prompt:
+        if not prompt or not prompt.strip():
+            st.error("Message cannot be empty.")
+            return
+
+        conversation_id = get_conversation_id()
+
+        with st.spinner("Sending message..."):
+            try:
+                result = chat_service.submit_message(
+                    prompt.strip(),
+                    conversation_id=conversation_id,
+                    bearer_token=get_access_token(),
+                )
+            except APIAuthenticationError:
+                st.error("Session expired or invalid token. Please log in again.")
+                clear_session()
+                st.rerun()
+                return
+            except APIClientError as exc:
+                st.error(f"Failed to send message: {exc}")
+                return
+
+        # Store the conversation ID for subsequent messages
+        if result.conversation_id:
+            set_conversation_id(result.conversation_id)
+
+        # Append user message and assistant response to session state
+        append_message({"role": "user", "content": prompt.strip()})
+        if result.message:
+            append_message({"role": "assistant", "content": result.message})
+
+        if result.error:
+            st.warning(f"Agent note: {result.error}")
+
+        # Store pending approvals from the chat response so they can be
+        # acted upon in the approval panel below.
+        pending_actions = result.pending_actions or []
+        set_pending_approvals(pending_actions)
+
+        st.rerun()
+
+
+def _render_approval_panel(approval_service: ApprovalService) -> None:
+    """Render the approval panel for pending approval requests.
+
+    Displays pending approvals from the backend, allows the user to approve
+    or reject each one, and shows execution results for completed actions.
+    """
+    st.subheader("Pending Approvals")
+
+    config = AppConfig.from_env()
+    client = APIClient.from_config(config, bearer_token=get_access_token())
+    approval_service = ApprovalService(client)
+
+    try:
+        pending_approvals = approval_service.list_pending(bearer_token=get_access_token())
+    except APIAuthenticationError:
+        st.error("Session expired or invalid token. Please log in again.")
+        clear_session()
+        st.rerun()
+        return
+    except APIClientError as exc:
+        st.error(f"Failed to load pending approvals: {exc}")
+        return
+
+    if not pending_approvals:
+        st.caption("No pending approvals.")
+        return
+
+    st.caption(f"{len(pending_approvals)} pending approval(s)")
+
+    for approval in pending_approvals:
+        approval_id = approval.approval_id
+        tool_name = approval.tool_name
+        status = approval.status
+
+        with st.container():
+            st.divider()
+            st.subheader(f"Tool: {tool_name}")
+            st.caption(f"Approval ID: {approval_id}")
+
+            col1, col2 = st.columns(2)
+            with col1:
+                st.metric("Status", status.title())
+            with col2:
+                st.metric("Created At", approval.created_at or "—")
+
+            if approval.arguments:
+                with st.expander("View arguments"):
+                    st.json(approval.arguments)
+
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                if st.button(
+                    "Approve",
+                    key=f"approve_{approval_id}",
+                    use_container_width=True,
+                    disabled=approval.status != "pending",
+                ):
+                    try:
+                        result = approval_service.approve(
+                            approval_id,
+                            bearer_token=get_access_token(),
+                        )
+                        st.success(f"Approved '{tool_name}'")
+                        set_pending_approvals(
+                            [a for a in get_pending_approvals() if a.approval_id != approval_id]
+                        )
+                        st.rerun()
+                    except APIAuthenticationError:
+                        st.error("Session expired. Please log in again.")
+                        clear_session()
+                        st.rerun()
+                    except APIClientError as exc:
+                        st.error(f"Failed to approve: {exc}")
+
+            with col2:
+                if st.button(
+                    "Reject",
+                    key=f"reject_{approval_id}",
+                    use_container_width=True,
+                    disabled=approval.status != "pending",
+                ):
+                    try:
+                        result = approval_service.reject(
+                            approval_id,
+                            bearer_token=get_access_token(),
+                        )
+                        st.info(f"Rejected '{tool_name}'")
+                        set_pending_approvals(
+                            [a for a in get_pending_approvals() if a.approval_id != approval_id]
+                        )
+                        st.rerun()
+                    except APIAuthenticationError:
+                        st.error("Session expired. Please log in again.")
+                        clear_session()
+                        st.rerun()
+                    except APIClientError as exc:
+                        st.error(f"Failed to reject: {exc}")
+
+            with col3:
+                if st.button(
+                    "Execute",
+                    key=f"execute_{approval_id}",
+                    use_container_width=True,
+                    disabled=approval.status != "approved",
+                ):
+                    try:
+                        result = approval_service.execute(
+                            approval_id,
+                            bearer_token=get_access_token(),
+                        )
+                        st.success(f"Executed '{tool_name}'")
+                        set_pending_approvals(
+                            [a for a in get_pending_approvals() if a.approval_id != approval_id]
+                        )
+                        st.rerun()
+                    except APIAuthenticationError:
+                        st.error("Session expired. Please log in again.")
+                        clear_session()
+                        st.rerun()
+                    except APIClientError as exc:
+                        st.error(f"Failed to execute: {exc}")
+
+            if result.execution_result:
+                with st.expander("Execution Result"):
+                    st.json(result.execution_result)
+            if result.execution_error:
+                st.error(f"Execution error: {result.execution_error}")
+
+
+def _render_system_status_standalone(auth_service: AuthService) -> None:
+    """Render the standalone system status page (accessible without auth)."""
+    st.title("📊 System Status")
+
+    config = AppConfig.from_env()
+
+    col1, col2 = st.columns(2)
+    with col1:
+        st.metric("Application", "Autobot")
+        st.metric("Frontend Status", "Running")
+    with col2:
+        st.metric("Backend URL", config.api_base_url)
+        st.metric("Authenticated", "Yes" if is_authenticated() else "No")
+
+    st.divider()
+    st.subheader("Backend Health")
+
+    try:
+        client = APIClient.from_config(config, bearer_token=get_access_token())
+        response = client.health()
+        st.success(f"Backend reachable (HTTP {response.status_code})")
+        st.json(response.json())
+    except APIAuthenticationError:
+        st.error("Session expired or invalid token. Please log in again.")
+        clear_session()
+        st.rerun()
+    except APIConnectionError as exc:
+        st.error(f"Cannot reach backend: {exc}")
+    except APITimeoutError as exc:
+        st.warning(f"Backend request timed out: {exc}")
+    except APIClientError as exc:
+        st.error(f"Backend returned an error: {exc}")
+
+
+def main() -> None:
+    """Render the Streamlit application."""
+    st.set_page_config(
+        page_title=PAGE_TITLE,
+        page_icon=PAGE_ICON,
+        layout="wide",
+        initial_sidebar_state="expanded",
+    )
+
+    # Initialize session state exactly once per session.
+    initialize_session_state()
+
+    # Build the auth service. The client is created fresh per run; tokens are
+    # supplied from session state on each request.
+    config = AppConfig.from_env()
+    client = APIClient.from_config(config, bearer_token=get_access_token())
+    auth_service = AuthService(client)
+
+    # Render the sidebar (always visible).
+    _render_sidebar()
+
+    # Route based on authentication state.
+    route = _render_auth_gate(auth_service)
+    if route == "login":
+        return  # Stop rendering; login form is already shown.
+
+    # Authenticated: render the main shell.
+    _render_authenticated_shell(auth_service)
+
+
+if __name__ == "__main__":
+    main()
