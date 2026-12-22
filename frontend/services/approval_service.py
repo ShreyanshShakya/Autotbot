@@ -357,10 +357,6 @@ class ApprovalService:
             raise ApprovalAuthenticationError(
                 "Authentication failed: invalid or expired token"
             ) from exc
-        except APIAuthenticationError as exc:
-            raise ApprovalAuthenticationError(
-                "Authentication failed: invalid or expired token"
-            ) from exc
         except APIClientError as exc:
             # A 409/500 or transport failure can occur after the coordinator
             # has persisted an execution outcome. Reconcile from the
