@@ -60,7 +60,7 @@ def test_chat_submission_success() -> None:
         return httpx.Response(
             200,
             text='{"conversation_id":"conv-123","conversation_version":1,'
-            '"message":"Hello!","status":"completed","iterations":1}',
+            '"message":"Hello!","status":"completed","iterations":1,"pending_approvals":[{"id":"0123456789abcdef","tool_name":"create_email_draft"}]}',
             request=request,
             headers={"content-type": "application/json"},
         )
@@ -76,6 +76,7 @@ def test_chat_submission_success() -> None:
     assert result.message == "Hello!"
     assert result.status == "completed"
     assert result.iterations == 1
+    assert result.pending_actions == [{"id": "0123456789abcdef", "tool_name": "create_email_draft"}]
 
 
 def test_chat_submission_new_conversation() -> None:
