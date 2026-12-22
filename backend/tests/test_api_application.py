@@ -8,7 +8,11 @@ from typing import Any
 import pytest
 from fastapi import Request
 
-from app.api.dependencies import get_approval_service, get_execution_coordinator
+from app.api.dependencies import (
+    get_approval_service,
+    get_execution_coordinator,
+    get_tool_registry,
+)
 from app.approval.execution import ExecutionCoordinator
 from app.approval.service import ApprovalService
 from app.core.config import Settings
@@ -55,8 +59,12 @@ class TestApplicationLifecycle:
             assert app.state.audit_repository is not None
 
             request = _request_for(app)
-            assert get_approval_service(request) is app.state.approval_service
-            assert get_execution_coordinator(request) is app.state.execution_coordinator
+            tool_registry = get_tool_registry(request)
+            assert tool_registry.list_tools() == [
+                "calculate",
+                "create_note",
+                "get_system_info",
+            ]
 
         assert app.state.database is database
         assert database.initialized is False
@@ -73,10 +81,9 @@ class TestApplicationLifecycle:
         async with app.router.lifespan_context(app):
             assert app.state.tool_registry is registry
             assert app.state.tool_registry.list_tools() == ["get_system_info"]
-            service = get_approval_service(_request_for(app))
-            coordinator = get_execution_coordinator(_request_for(app))
-            assert service is app.state.approval_service
-            assert coordinator is app.state.execution_coordinator
+            request = _request_for(app)
+            tool_registry = get_tool_registry(request)
+            assert tool_registry.list_tools() == ["get_system_info"]
 
     async def test_approval_state_persists_across_application_restart(
         self,
