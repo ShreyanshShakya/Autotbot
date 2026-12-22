@@ -349,10 +349,10 @@ The `ToolRegistry` is the central authority for tool management:
 | Tool Base | `base.py` | ✅ Implemented |
 | Tool Registry | `registry.py` | ✅ Implemented |
 | Mock Tools | `mock_tools.py` | ✅ M1.1 Implemented |
-| Sheets Tool | - | 🔄 Planned (M2) |
-| Gmail Tool | - | 🔄 Planned (M2) |
-| Calendar Tool | - | 🔄 Planned (M2) |
-| Auth Manager | - | 🔄 Planned (M2) |
+| Sheets Tool | `tools/google/sheets.py` | ✅ Backend integration (M2) |
+| Gmail Tool | `tools/google/gmail.py` | ✅ Backend integration (M2) |
+| Calendar Tool | `tools/google/calendar.py` | ✅ Backend integration (M2) |
+| Auth Manager | `auth/` | ✅ JWT authentication (M2) |
 | Approval Engine | `approval/models.py`, `approval/service.py`, `approval/execution.py` | ✅ M1.2A–C Implemented |
 | Approval HTTP API | `api/dependencies.py`, `api/schemas.py`, `api/errors.py`, `api/routes/approvals.py` | ✅ M1.2D Implemented |
 | Audit Logging | `repositories/audit_repository.py`, `approval/execution.py` | ✅ M1.2B–C Implemented |
@@ -367,9 +367,9 @@ The `ToolRegistry` is the central authority for tool management:
 - ✅ M1.2B: SQLite persistence, approval/audit/execution repositories
 - ✅ M1.2C: Approval application service and safe execution coordination (see `docs/approval-engine.md`)
 - ✅ M1.2D: Approval HTTP API foundation, strict schemas, shared lifespan resources, and centralized error handling (see `docs/api.md`)
-- 🔄 Planned/Deferred: API authentication/authorization, approval inbox UI, orchestrator integration with the approval service, background workers, Google Workspace integrations (M2), frontend, production hardening, multi-tenancy
+- 🔄 Deferred: background workers, production identity/login, browser-facing Google connection UX, production hardening, and multi-tenancy
 
-The agent execution loop currently runs with mock tools and enforces application-level permissions; it is not yet wired to the approval service. The approval HTTP API has no authentication. Google integrations are not yet implemented.
+The backend now integrates the orchestrator with approval-gated execution, JWT authentication, and Google Workspace services. The Streamlit frontend provides chat and approval workflows; the browser-facing Google OAuth connection experience and production identity flow remain deferred.
 
 ## Later Milestone Status (M2–M3.3)
 
