@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, status
@@ -26,6 +26,7 @@ from app.approval.service import ApprovalService
 from app.auth.dependency import get_current_user
 from app.auth.models import User
 from app.core.config import Settings, get_settings
+from app.core.exceptions import ReconciliationRequiredError
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.idempotency_repository import (
     IdempotencyRepository,
@@ -140,11 +141,53 @@ async def _chat_handler(
         request_hash = compute_request_hash(
             "POST", "/api/v1/chat", {"message": message, "conversation_id": conversation_id}
         )
-        cached = await idempotency_repository.lookup(
+
+        # Check if any record exists for this key (regardless of request_hash).
+        # Same key with a different payload must be rejected with 409.
+        existing = await idempotency_repository.get_by_key_and_owner(
+            idempotency_key, current_user.user_id
+        )
+        if existing is not None:
+            existing_hash = existing.get("request_hash")
+            existing_status = existing.get("status")
+            existing_response = existing.get("response_json")
+            if existing_hash == request_hash and existing_status == "completed":
+                # Same key + same payload + completed → replay cached response.
+                assert (
+                    existing_response is not None
+                ), "Completed idempotency record must have a response payload"
+                return cast(dict[str, Any], existing_response)
+            # Same key + different payload, or in progress → HTTP 409.
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Idempotency key already in use with different payload or in progress",
+            )
+
+        # Atomically claim the key before executing the orchestrator.
+        # This prevents concurrent duplicate execution of the same key.
+        claimed = await idempotency_repository.claim(
             idempotency_key, current_user.user_id, request_hash
         )
-        if cached is not None:
-            return cached
+        if not claimed:
+            # Another request won the claim between our check and claim.
+            # Re-check to see if we can return a cached response.
+            existing = await idempotency_repository.get_by_key_and_owner(
+                idempotency_key, current_user.user_id
+            )
+            if (
+                existing
+                and existing.get("request_hash") == request_hash
+                and existing.get("status") == "completed"
+            ):
+                existing_response = existing.get("response_json")
+                assert (
+                    existing_response is not None
+                ), "Completed idempotency record must have a response payload"
+                return cast(dict[str, Any], existing_response)
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Request already in progress",
+            )
 
     # Load or create conversation.
     if conversation_id is not None:
@@ -219,12 +262,20 @@ async def _chat_handler(
     ]
 
     # Invoke the orchestrator with the batch ID for deferred-call correlation.
-    result: AgentResult = await orchestrator.execute(
-        user_message=message,
-        conversation_history=conversation_history,
-        owner_id=current_user.user_id,
-        batch_id=batch_id,
-    )
+    try:
+        result: AgentResult = await orchestrator.execute(
+            user_message=message,
+            conversation_history=conversation_history,
+            owner_id=current_user.user_id,
+            batch_id=batch_id,
+        )
+    except ReconciliationRequiredError:
+        # Ambiguous external write: mark idempotency key as failed so it can
+        # be retried. Do not mark as completed — the external outcome is
+        # uncertain and must not be silently replayed.
+        if idempotency_key is not None:
+            await idempotency_repository.fail(idempotency_key, current_user.user_id, request_hash)
+        raise
 
     # Persist newly generated deferred calls from the orchestrator.
     if result.deferred_calls:
@@ -293,9 +344,9 @@ async def _chat_handler(
     if result.error:
         response_body["error"] = result.error
 
-    # Cache response for idempotency.
+    # Mark idempotency key as completed with the response.
     if idempotency_key is not None:
-        await idempotency_repository.store(
+        await idempotency_repository.complete(
             key=idempotency_key,
             owner_id=current_user.user_id,
             request_hash=request_hash,

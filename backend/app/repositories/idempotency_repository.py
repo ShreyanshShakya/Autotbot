@@ -136,6 +136,45 @@ class IdempotencyRepository(BaseRepository):
         except Exception:
             return None
 
+    async def get_by_key_and_owner(
+        self,
+        key: str,
+        owner_id: str,
+    ) -> dict[str, Any] | None:
+        """Return existing idempotency record by key and owner, regardless of request_hash.
+
+        Used to detect key reuse with a different payload or an in-progress
+        execution before claiming the key.
+        """
+        try:
+            async with self._database.connection() as connection:
+                cursor = await connection.execute(
+                    """
+                    SELECT request_hash, response_json, status, expires_at
+                    FROM idempotency_keys
+                    WHERE key = ? AND owner_id = ?
+                    """,
+                    (key, owner_id),
+                )
+                row = await cursor.fetchone()
+        except sqlite3.Error as exc:
+            raise PersistenceError("Failed to lookup idempotency key by key") from exc
+
+        if row is None:
+            return None
+
+        expires_at = deserialize_timestamp(row["expires_at"])
+        if expires_at is not None and expires_at <= utc_now():
+            return None
+
+        return {
+            "request_hash": row["request_hash"],
+            "response_json": (
+                deserialize_json(row["response_json"]) if row["response_json"] else None
+            ),
+            "status": row["status"],
+        }
+
     async def complete(
         self,
         key: str,

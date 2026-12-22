@@ -781,10 +781,10 @@ class TestSecurityIdempotency:
             # Auto tool invoked only once (no tool calls in this test)
             assert len(auto_tool.invocations) == 0
 
-            # Same key with different body - different request hash
+            # Same key with different body - different request hash → 409 conflict
             resp3 = client.post(
                 "/api/v1/chat",
                 json={"message": "Different message"},
                 headers={"Idempotency-Key": "key-001"},
             )
-            assert resp3.status_code == 200
+            assert resp3.status_code == 409

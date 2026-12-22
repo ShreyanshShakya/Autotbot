@@ -11,7 +11,7 @@ from app.database.exceptions import DatabaseError, DatabaseInitializationError
 from app.database.serialization import serialize_timestamp, utc_now
 from app.database.transaction import transaction
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 _CREATE_MIGRATIONS_TABLE = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -75,6 +75,39 @@ WHERE status != 'revoked'
 
 _IDEMPOTENCY_STATUS_COLUMN = (
     "ALTER TABLE idempotency_keys ADD COLUMN status TEXT " "NOT NULL DEFAULT 'completed'"
+)
+
+# Migration 8: Change idempotency_keys PRIMARY KEY from key to (key, owner_id)
+# so that different users can use the same idempotency key.
+_IDEMPOTENCY_KEYS_NEW_TABLE = """\
+CREATE TABLE IF NOT EXISTS idempotency_keys_new (
+    key TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'completed',
+    PRIMARY KEY (key, owner_id),
+    CHECK (length(trim(key)) > 0),
+    CHECK (length(trim(owner_id)) > 0),
+    CHECK (length(trim(request_hash)) > 0)
+)"""
+
+_MIGRATE_IDEMPOTENCY_KEYS_DATA = (
+    "INSERT INTO idempotency_keys_new SELECT * FROM idempotency_keys"
+)
+
+_DROP_OLD_IDEMPOTENCY_KEYS = "DROP TABLE idempotency_keys"
+
+_RENAME_IDEMPOTENCY_KEYS_NEW = "ALTER TABLE idempotency_keys_new RENAME TO idempotency_keys"
+
+_RECREATE_IDEMPOTENCY_STATUS_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_idempotency_keys_status ON idempotency_keys (status)"
+)
+
+_RECREATE_IDEMPOTENCY_EXPIRES_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_idempotency_keys_expires_at ON idempotency_keys (expires_at)"
 )
 
 _IDEMPOTENCY_STATUS_INDEX = """\
@@ -343,6 +376,18 @@ MIGRATIONS: tuple[Migration, ...] = (
         statements=(
             _IDEMPOTENCY_STATUS_COLUMN,
             _IDEMPOTENCY_STATUS_INDEX,
+        ),
+    ),
+    Migration(
+        version=8,
+        name="change idempotency_keys primary key to (key, owner_id)",
+        statements=(
+            _IDEMPOTENCY_KEYS_NEW_TABLE,
+            _MIGRATE_IDEMPOTENCY_KEYS_DATA,
+            _DROP_OLD_IDEMPOTENCY_KEYS,
+            _RENAME_IDEMPOTENCY_KEYS_NEW,
+            _RECREATE_IDEMPOTENCY_STATUS_INDEX,
+            _RECREATE_IDEMPOTENCY_EXPIRES_INDEX,
         ),
     ),
 )
