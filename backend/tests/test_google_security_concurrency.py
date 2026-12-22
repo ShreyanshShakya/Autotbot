@@ -19,24 +19,21 @@ Covers:
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
-import asyncio
 import httpx
 import pytest
 
 from app.approval.models import ApprovalRequest, ApprovalStatus
 from app.core.config import Settings
 from app.database import Database
-from app.integrations.google.client import GoogleApiClient, TokenError
 from app.integrations.google.credentials import GoogleCredentialManager
 from app.integrations.google.exceptions import (
     GoogleConnectionNotFoundError,
     GoogleConnectionRevokedError,
-    GoogleCredentialsError,
     GoogleOAuthStateError,
     GoogleScopeError,
 )
@@ -44,7 +41,14 @@ from app.integrations.google.models import GoogleConnection, GoogleConnectionSta
 from app.integrations.google.oauth import GoogleOAuthService, OAuthStateStore
 from app.integrations.google.repository import GoogleConnectionRepository
 from app.integrations.google.token_manager import TokenManager, TokenManagerError
-from app.tools.base import BaseTool, ToolApproval, ToolArgumentSchema, ToolPermission, ToolResult, ToolSchema
+from app.tools.base import (
+    BaseTool,
+    ToolApproval,
+    ToolArgumentSchema,
+    ToolPermission,
+    ToolResult,
+    ToolSchema,
+)
 
 
 class _RecordingTool(BaseTool):
@@ -161,7 +165,9 @@ def credential_manager(settings: Settings) -> GoogleCredentialManager:
 
 @pytest.fixture
 def token_manager(
-    settings: Settings, credential_manager: GoogleCredentialManager, repo: GoogleConnectionRepository
+    settings: Settings,
+    credential_manager: GoogleCredentialManager,
+    repo: GoogleConnectionRepository,
 ) -> TokenManager:
     yield TokenManager(settings, credential_manager, repo)
 
@@ -203,8 +209,6 @@ class TestCrossUserIsolation:
         connection = _make_connection(user_id="user-0000000000000001")
         await repo.create(connection)
 
-        from app.integrations.google.exceptions import GoogleConnectionNotFoundError
-
         with pytest.raises(GoogleConnectionNotFoundError):
             await repo.update_credentials(
                 connection_id=connection.id,
@@ -219,8 +223,6 @@ class TestCrossUserIsolation:
     ) -> None:
         connection = _make_connection(user_id="user-0000000000000001")
         await repo.create(connection)
-
-        from app.integrations.google.exceptions import GoogleConnectionNotFoundError
 
         with pytest.raises(GoogleConnectionNotFoundError):
             await repo.delete(connection.id, user_id="user-0000000000000002")
@@ -249,8 +251,6 @@ class TestCrossUserIsolation:
         connection = _make_connection(user_id="user-0000000000000001")
         await repo.create(connection)
 
-        from app.integrations.google.exceptions import GoogleConnectionNotFoundError
-
         with pytest.raises(GoogleConnectionNotFoundError):
             await token_manager.get_valid_credentials("user-0000000000000002")
 
@@ -277,9 +277,7 @@ class TestConcurrentRefresh:
         }
         encrypted = cm.encrypt(credentials)
 
-        connection = _make_connection(
-            token_expiry=datetime.now(UTC) - timedelta(minutes=10)
-        )
+        connection = _make_connection(token_expiry=datetime.now(UTC) - timedelta(minutes=10))
         await repo.create(connection)
         await repo.update_credentials(
             connection_id=connection.id,
@@ -327,9 +325,7 @@ class TestConcurrentRefresh:
         }
         encrypted = cm.encrypt(credentials)
 
-        connection = _make_connection(
-            token_expiry=datetime.now(UTC) - timedelta(minutes=10)
-        )
+        connection = _make_connection(token_expiry=datetime.now(UTC) - timedelta(minutes=10))
         await repo.create(connection)
         await repo.update_credentials(
             connection_id=connection.id,
@@ -344,7 +340,9 @@ class TestConcurrentRefresh:
             json={"error": "invalid_grant", "error_description": "Token revoked"},
         )
 
-        with patch.object(token_manager._http_client, "post", new=AsyncMock(return_value=mock_response)):
+        with patch.object(
+            token_manager._http_client, "post", new=AsyncMock(return_value=mock_response)
+        ):
             with pytest.raises(GoogleConnectionRevokedError):
                 await token_manager.get_valid_credentials(connection.user_id)
 
@@ -368,12 +366,12 @@ class TestConcurrentExecution:
         repo: GoogleConnectionRepository,
         tmp_path,
     ) -> None:
-        from app.repositories.execution_repository import ExecutionRepository
-        from app.repositories.audit_repository import AuditRepository
-        from app.repositories.approval_repository import ApprovalRepository
         from app.approval.execution import ExecutionCoordinator
-        from app.tools.registry import ToolRegistry
         from app.approval.service import ApprovalService
+        from app.repositories.approval_repository import ApprovalRepository
+        from app.repositories.audit_repository import AuditRepository
+        from app.repositories.execution_repository import ExecutionRepository
+        from app.tools.registry import ToolRegistry
 
         recording_tool = _RecordingTool(result=ToolResult(success=True, data={"created": True}))
         registry = ToolRegistry()
@@ -384,9 +382,7 @@ class TestConcurrentExecution:
         exec_repo = ExecutionRepository(db)
         approval_repo = ApprovalRepository(db)
         audit_repo = AuditRepository(db)
-        coordinator = ExecutionCoordinator(
-            approval_repo, exec_repo, audit_repo, registry
-        )
+        coordinator = ExecutionCoordinator(approval_repo, exec_repo, audit_repo, registry)
         approval_service = ApprovalService(approval_repo, registry)
 
         connection = _make_connection()
@@ -410,7 +406,9 @@ class TestConcurrentExecution:
             )
 
         successes = [
-            r for r in results if isinstance(r, ApprovalRequest) and r.status == ApprovalStatus.COMPLETED
+            r
+            for r in results
+            if isinstance(r, ApprovalRequest) and r.status == ApprovalStatus.COMPLETED
         ]
         conflicts = [r for r in results if isinstance(r, Exception)]
         assert len(successes) == 1
@@ -455,11 +453,12 @@ class TestIdempotencyConcurrency:
         assert len(completed) == 1
 
     @pytest.mark.asyncio
-    async def test_same_key_different_payload_rejected(
-        self, tmp_path
-    ) -> None:
-        from app.repositories.idempotency_repository import IdempotencyRepository, compute_request_hash
+    async def test_same_key_different_payload_rejected(self, tmp_path) -> None:
         from app.database import Database
+        from app.repositories.idempotency_repository import (
+            IdempotencyRepository,
+            compute_request_hash,
+        )
 
         db = Database(str(tmp_path / "idempotency-security.db"))
         await db.initialize()
@@ -498,9 +497,7 @@ class TestExpiredRevokedInsufficientCredentials:
         }
         encrypted = cm.encrypt(credentials)
 
-        connection = _make_connection(
-            token_expiry=datetime.now(UTC) - timedelta(minutes=30)
-        )
+        connection = _make_connection(token_expiry=datetime.now(UTC) - timedelta(minutes=30))
         await repo.create(connection)
         await repo.update_credentials(
             connection_id=connection.id,
@@ -528,10 +525,11 @@ class TestExpiredRevokedInsufficientCredentials:
 
     @pytest.mark.asyncio
     async def test_insufficient_scopes_raises(
-        self, settings: Settings, credential_manager: GoogleCredentialManager, repo: GoogleConnectionRepository
+        self,
+        settings: Settings,
+        credential_manager: GoogleCredentialManager,
+        repo: GoogleConnectionRepository,
     ) -> None:
-        from app.integrations.google.oauth import GoogleOAuthService
-
         service = GoogleOAuthService(settings, credential_manager, repo)
         state = service._state_store.generate_state("user-0000000000000001")
 
@@ -544,15 +542,18 @@ class TestExpiredRevokedInsufficientCredentials:
             },
         )
 
-        with patch.object(
-            service._http_client, "post", new=AsyncMock(return_value=mock_response)
-        ), patch.object(
-            service._http_client, "get", new=AsyncMock(
-                return_value=httpx.Response(
-                    200,
-                    json={"id": "google-account-123", "email": "user@example.com"},
-                )
-            )
+        with (
+            patch.object(service._http_client, "post", new=AsyncMock(return_value=mock_response)),
+            patch.object(
+                service._http_client,
+                "get",
+                new=AsyncMock(
+                    return_value=httpx.Response(
+                        200,
+                        json={"id": "google-account-123", "email": "user@example.com"},
+                    )
+                ),
+            ),
         ):
             with pytest.raises(GoogleScopeError, match="not granted"):
                 await service.handle_callback("auth-code-123", state)
@@ -654,12 +655,12 @@ class TestApprovalLifecycleSecurity:
         repo: GoogleConnectionRepository,
         tmp_path,
     ) -> None:
-        from app.repositories.execution_repository import ExecutionRepository
-        from app.repositories.audit_repository import AuditRepository
         from app.approval.execution import ExecutionCoordinator
-        from app.tools.registry import ToolRegistry
-        from app.repositories.approval_repository import ApprovalRepository
         from app.core.exceptions import InvalidStateTransitionError
+        from app.repositories.approval_repository import ApprovalRepository
+        from app.repositories.audit_repository import AuditRepository
+        from app.repositories.execution_repository import ExecutionRepository
+        from app.tools.registry import ToolRegistry
 
         recording_tool = _RecordingTool(result=ToolResult(success=True, data={"ok": True}))
         registry = ToolRegistry()
@@ -670,9 +671,7 @@ class TestApprovalLifecycleSecurity:
         exec_repo = ExecutionRepository(db)
         approval_repo = ApprovalRepository(db)
         audit_repo = AuditRepository(db)
-        coordinator = ExecutionCoordinator(
-            approval_repo, exec_repo, audit_repo, registry
-        )
+        coordinator = ExecutionCoordinator(approval_repo, exec_repo, audit_repo, registry)
 
         connection = _make_connection()
         await repo.create(connection)
@@ -697,12 +696,12 @@ class TestApprovalLifecycleSecurity:
         repo: GoogleConnectionRepository,
         tmp_path,
     ) -> None:
-        from app.repositories.execution_repository import ExecutionRepository
-        from app.repositories.audit_repository import AuditRepository
         from app.approval.execution import ExecutionCoordinator
-        from app.tools.registry import ToolRegistry
-        from app.repositories.approval_repository import ApprovalRepository
         from app.core.exceptions import ApprovalExpiredError
+        from app.repositories.approval_repository import ApprovalRepository
+        from app.repositories.audit_repository import AuditRepository
+        from app.repositories.execution_repository import ExecutionRepository
+        from app.tools.registry import ToolRegistry
 
         recording_tool = _RecordingTool(result=ToolResult(success=True, data={"ok": True}))
         registry = ToolRegistry()
@@ -713,9 +712,7 @@ class TestApprovalLifecycleSecurity:
         exec_repo = ExecutionRepository(db)
         approval_repo = ApprovalRepository(db)
         audit_repo = AuditRepository(db)
-        coordinator = ExecutionCoordinator(
-            approval_repo, exec_repo, audit_repo, registry
-        )
+        coordinator = ExecutionCoordinator(approval_repo, exec_repo, audit_repo, registry)
 
         connection = _make_connection()
         await repo.create(connection)
@@ -754,14 +751,13 @@ class TestAmbiguousOutcomeRecovery:
         repo: GoogleConnectionRepository,
         tmp_path,
     ) -> None:
-        from app.repositories.execution_repository import ExecutionRepository
-        from app.repositories.audit_repository import AuditRepository
         from app.approval.execution import ExecutionCoordinator
-        from app.tools.registry import ToolRegistry
-        from app.repositories.approval_repository import ApprovalRepository
         from app.approval.service import ApprovalService
         from app.core.exceptions import ReconciliationRequiredError
-        from app.approval.models import ApprovalRequest
+        from app.repositories.approval_repository import ApprovalRepository
+        from app.repositories.audit_repository import AuditRepository
+        from app.repositories.execution_repository import ExecutionRepository
+        from app.tools.registry import ToolRegistry
 
         connection = _make_connection()
         await repo.create(connection)
@@ -783,9 +779,7 @@ class TestAmbiguousOutcomeRecovery:
         exec_repo = ExecutionRepository(db)
         approval_repo = ApprovalRepository(db)
         audit_repo = AuditRepository(db)
-        coordinator = ExecutionCoordinator(
-            approval_repo, exec_repo, audit_repo, registry
-        )
+        coordinator = ExecutionCoordinator(approval_repo, exec_repo, audit_repo, registry)
         approval_service = ApprovalService(approval_repo, registry)
 
         approval = await approval_service.create(
@@ -799,9 +793,7 @@ class TestAmbiguousOutcomeRecovery:
         )
 
         with pytest.raises(ReconciliationRequiredError):
-            await coordinator.execute(
-                created.id, owner_id=connection.user_id, actor="user"
-            )
+            await coordinator.execute(created.id, owner_id=connection.user_id, actor="user")
 
         assert len(recording_tool.invocations) == 1
 

@@ -12,23 +12,28 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from app.agent.llm_client import LLMClient, LLMResponse
+from app.approval.models import ApprovalRequest, ApprovalStatus
 from app.auth.dependency import get_current_user
 from app.auth.models import User
-from app.approval.models import ApprovalRequest, ApprovalStatus
 from app.core.config import Settings
 from app.database import Database
 from app.integrations.google.credentials import GoogleCredentialManager
 from app.integrations.google.models import GoogleConnection, GoogleConnectionStatus
-from app.integrations.google.oauth import GoogleOAuthService
 from app.integrations.google.repository import GoogleConnectionRepository
 from app.integrations.google.token_manager import TokenManager
 from app.main import create_app
-from app.tools.base import BaseTool, ToolApproval, ToolArgumentSchema, ToolPermission, ToolResult, ToolSchema
+from app.tools.base import (
+    BaseTool,
+    ToolApproval,
+    ToolArgumentSchema,
+    ToolPermission,
+    ToolResult,
+    ToolSchema,
+)
 
 
 class _RecordingTool(BaseTool):
@@ -99,8 +104,10 @@ class _SheetsReadTool(BaseTool):
         result: ToolResult | None = None,
     ) -> None:
         self._name = name
-        self._result = result if result is not None else ToolResult(
-            success=True, data={"values": [["A1", "B1"], ["A2", "B2"]]}
+        self._result = (
+            result
+            if result is not None
+            else ToolResult(success=True, data={"values": [["A1", "B1"], ["A2", "B2"]]})
         )
         self.invocations: list[dict[str, Any]] = []
 
@@ -185,16 +192,7 @@ async def _make_e2e_app(
     google_connection: GoogleConnection | None = None,
 ):
     """Create a FastAPI app with isolated DB, registry, mock LLM, and Google connection."""
-    from app.api.dependencies import (
-        get_approval_service,
-        get_execution_coordinator,
-        get_conversation_repository,
-        get_idempotency_repository,
-        get_tool_registry,
-    )
-    from app.integrations.google.credentials import GoogleCredentialManager
     from app.integrations.google.repository import GoogleConnectionRepository
-    from app.integrations.google.token_manager import TokenManager
 
     registry = __import__("app.tools.registry", fromlist=["ToolRegistry"]).ToolRegistry()
     for tool in tools:
@@ -213,15 +211,15 @@ async def _make_e2e_app(
     # Mock LLM client (avoid real OpenAI calls)
     llm_patch = patch.object(LLMClient, "chat_completion", new_callable=AsyncMock)
     mock_chat = llm_patch.start()
-    response_queue = [
-        LLMResponse(content="Done.", tool_calls=None, finish_reason="stop")
-    ] * 10
+    response_queue = [LLMResponse(content="Done.", tool_calls=None, finish_reason="stop")] * 10
     if llm_responses is not None:
         response_queue = list(llm_responses) + response_queue
 
     async def _mock_chat_completion(*args, **kwargs):
-        return response_queue.pop(0) if response_queue else LLMResponse(
-            content="Done.", tool_calls=None, finish_reason="stop"
+        return (
+            response_queue.pop(0)
+            if response_queue
+            else LLMResponse(content="Done.", tool_calls=None, finish_reason="stop")
         )
 
     mock_chat.side_effect = _mock_chat_completion
@@ -292,10 +290,12 @@ class TestSheetsE2E:
     @pytest.mark.asyncio
     async def test_read_spreadsheet_via_agent(self, tmp_path) -> None:
         """User reads spreadsheet data through the agent orchestration flow."""
-        sheets_tool = _SheetsReadTool(result=ToolResult(
-            success=True,
-            data={"values": [["Product", "Price"], ["Widget", "10.00"]]},
-        ))
+        sheets_tool = _SheetsReadTool(
+            result=ToolResult(
+                success=True,
+                data={"values": [["Product", "Price"], ["Widget", "10.00"]]},
+            )
+        )
 
         llm_responses = [
             LLMResponse(
@@ -319,9 +319,10 @@ class TestSheetsE2E:
             ),
         ]
 
-        async with _make_e2e_app(
-            tmp_path, sheets_tool, llm_responses=llm_responses
-        ) as (_app, client):
+        async with _make_e2e_app(tmp_path, sheets_tool, llm_responses=llm_responses) as (
+            _app,
+            client,
+        ):
             resp = client.post(
                 "/api/v1/chat",
                 json={"message": "Read the product pricing spreadsheet"},
@@ -335,9 +336,9 @@ class TestSheetsE2E:
     @pytest.mark.asyncio
     async def test_spreadsheet_data_survives_restart(self, tmp_path) -> None:
         """Conversation and deferred state survive application restart."""
-        sheets_tool = _SheetsReadTool(result=ToolResult(
-            success=True, data={"values": [["X", "1"]]}
-        ))
+        sheets_tool = _SheetsReadTool(
+            result=ToolResult(success=True, data={"values": [["X", "1"]]})
+        )
 
         llm_responses = [
             LLMResponse(
@@ -364,9 +365,10 @@ class TestSheetsE2E:
         # Mock LLM client (avoid real OpenAI calls)
         llm_patch = patch.object(LLMClient, "chat_completion", new_callable=AsyncMock)
         mock_chat = llm_patch.start()
-        mock_chat.side_effect = list(llm_responses) + [
-            LLMResponse(content="Done.", tool_calls=None, finish_reason="stop")
-        ] * 10
+        mock_chat.side_effect = (
+            list(llm_responses)
+            + [LLMResponse(content="Done.", tool_calls=None, finish_reason="stop")] * 10
+        )
         mock_is_configured = patch.object(LLMClient, "is_configured", return_value=True)
         mock_is_configured.start()
 
@@ -493,9 +495,10 @@ class TestGmailE2E:
             ),
         ]
 
-        async with _make_e2e_app(
-            tmp_path, search_tool, get_tool, llm_responses=llm_responses
-        ) as (_app, client):
+        async with _make_e2e_app(tmp_path, search_tool, get_tool, llm_responses=llm_responses) as (
+            _app,
+            client,
+        ):
             resp = client.post(
                 "/api/v1/chat",
                 json={"message": "Find my invoice email"},
@@ -541,9 +544,10 @@ class TestGmailE2E:
             ),
         ]
 
-        async with _make_e2e_app(
-            tmp_path, draft_tool, llm_responses=llm_responses
-        ) as (_app, client):
+        async with _make_e2e_app(tmp_path, draft_tool, llm_responses=llm_responses) as (
+            _app,
+            client,
+        ):
             resp = client.post(
                 "/api/v1/chat",
                 json={"message": "Draft a thank-you email to client@example.com"},
@@ -557,9 +561,7 @@ class TestGmailE2E:
             approval_id = body["pending_approvals"][0]["approval_id"]
 
     @pytest.mark.asyncio
-    async def test_rejected_draft_is_not_created(
-        self, tmp_path
-    ) -> None:
+    async def test_rejected_draft_is_not_created(self, tmp_path) -> None:
         """Rejecting an approval prevents draft creation."""
         draft_tool = _RecordingTool(
             name="create_email_draft",
@@ -590,9 +592,10 @@ class TestGmailE2E:
             ),
         ]
 
-        async with _make_e2e_app(
-            tmp_path, draft_tool, llm_responses=llm_responses
-        ) as (_app, client):
+        async with _make_e2e_app(tmp_path, draft_tool, llm_responses=llm_responses) as (
+            _app,
+            client,
+        ):
             resp = client.post(
                 "/api/v1/chat",
                 json={"message": "Draft an email to client@example.com"},
@@ -614,9 +617,7 @@ class TestGmailE2E:
             assert len(draft_tool.invocations) == 0
 
     @pytest.mark.asyncio
-    async def test_approved_draft_is_created_once(
-        self, tmp_path
-    ) -> None:
+    async def test_approved_draft_is_created_once(self, tmp_path) -> None:
         """Approving a draft creates it exactly once."""
         draft_tool = _RecordingTool(
             name="create_email_draft",
@@ -650,9 +651,10 @@ class TestGmailE2E:
             ),
         ]
 
-        async with _make_e2e_app(
-            tmp_path, draft_tool, llm_responses=llm_responses
-        ) as (_app, client):
+        async with _make_e2e_app(tmp_path, draft_tool, llm_responses=llm_responses) as (
+            _app,
+            client,
+        ):
             resp = client.post(
                 "/api/v1/chat",
                 json={"message": "Draft a thank-you email to client@example.com"},
@@ -733,9 +735,10 @@ class TestCalendarE2E:
             ),
         ]
 
-        async with _make_e2e_app(
-            tmp_path, list_tool, llm_responses=llm_responses
-        ) as (_app, client):
+        async with _make_e2e_app(tmp_path, list_tool, llm_responses=llm_responses) as (
+            _app,
+            client,
+        ):
             resp = client.post(
                 "/api/v1/chat",
                 json={"message": "What's on my calendar tomorrow?"},
@@ -783,9 +786,10 @@ class TestCalendarE2E:
             ),
         ]
 
-        async with _make_e2e_app(
-            tmp_path, create_tool, llm_responses=llm_responses
-        ) as (_app, client):
+        async with _make_e2e_app(tmp_path, create_tool, llm_responses=llm_responses) as (
+            _app,
+            client,
+        ):
             resp = client.post(
                 "/api/v1/chat",
                 json={"message": "Create a lunch event tomorrow at noon"},
@@ -823,13 +827,10 @@ class TestSecurityE2E:
     """Security tests through the full API stack."""
 
     @pytest.mark.asyncio
-    async def test_cross_user_cannot_use_another_users_google_connection(
-        self, tmp_path
-    ) -> None:
+    async def test_cross_user_cannot_use_another_users_google_connection(self, tmp_path) -> None:
         """User B cannot execute operations using User A's Google credentials."""
-        from app.repositories.conversation_repository import ConversationRepository
-        from app.integrations.google.repository import GoogleConnectionRepository
         from app.database import Database
+        from app.repositories.conversation_repository import ConversationRepository
 
         db = Database(str(tmp_path / "cross-user.db"))
         await db.initialize()
@@ -855,17 +856,14 @@ class TestSecurityE2E:
             assert resp.status_code == 404
 
     @pytest.mark.asyncio
-    async def test_unauthorized_approval_execution_blocked(
-        self, tmp_path
-    ) -> None:
+    async def test_unauthorized_approval_execution_blocked(self, tmp_path) -> None:
         """User B cannot execute User A's approval."""
-        from app.repositories.approval_repository import ApprovalRepository
-        from app.repositories.execution_repository import ExecutionRepository
-        from app.repositories.audit_repository import AuditRepository
-        from app.integrations.google.repository import GoogleConnectionRepository
         from app.approval.execution import ExecutionCoordinator
-        from app.tools.registry import ToolRegistry
         from app.approval.models import ApprovalStatus
+        from app.repositories.approval_repository import ApprovalRepository
+        from app.repositories.audit_repository import AuditRepository
+        from app.repositories.execution_repository import ExecutionRepository
+        from app.tools.registry import ToolRegistry
 
         recording_tool = _RecordingTool(
             name="create_email_draft",
@@ -882,9 +880,7 @@ class TestSecurityE2E:
         approval_repo = ApprovalRepository(db)
         audit_repo = AuditRepository(db)
         repo = GoogleConnectionRepository(db)
-        coordinator = ExecutionCoordinator(
-            approval_repo, exec_repo, audit_repo, registry
-        )
+        coordinator = ExecutionCoordinator(approval_repo, exec_repo, audit_repo, registry)
 
         connection = _make_connection()
         await repo.create(connection)
@@ -907,17 +903,15 @@ class TestSecurityE2E:
         assert len(recording_tool.invocations) == 0
 
     @pytest.mark.asyncio
-    async def test_expired_credentials_cannot_execute(
-        self, tmp_path
-    ) -> None:
+    async def test_expired_credentials_cannot_execute(self, tmp_path) -> None:
         """Expired credentials fail closed."""
-        from app.repositories.execution_repository import ExecutionRepository
-        from app.repositories.audit_repository import AuditRepository
         from app.approval.execution import ExecutionCoordinator
-        from app.tools.registry import ToolRegistry
-        from app.repositories.approval_repository import ApprovalRepository
         from app.approval.models import ApprovalStatus
         from app.core.exceptions import ApprovalExpiredError
+        from app.repositories.approval_repository import ApprovalRepository
+        from app.repositories.audit_repository import AuditRepository
+        from app.repositories.execution_repository import ExecutionRepository
+        from app.tools.registry import ToolRegistry
 
         recording_tool = _RecordingTool(
             name="read_sheet_range",
@@ -929,21 +923,19 @@ class TestSecurityE2E:
         registry.register(recording_tool)
 
         db = Database(str(tmp_path / "expired-creds.db"))
-        import asyncio
 
         async def setup():
             await db.initialize()
             approval_repo = ApprovalRepository(db)
             exec_repo = ExecutionRepository(db)
             audit_repo = AuditRepository(db)
-            coordinator = ExecutionCoordinator(
-                approval_repo, exec_repo, audit_repo, registry
-            )
+            coordinator = ExecutionCoordinator(approval_repo, exec_repo, audit_repo, registry)
 
             # Expired approval
             past = datetime.now(UTC) - timedelta(hours=1)
             created_at = past - timedelta(minutes=30)
             from app.approval.models import ApprovalRequest
+
             approval = ApprovalRequest(
                 tool_name="read_sheet_range",
                 arguments={"spreadsheet_id": "sheet-1", "range": "A1:B1"},
@@ -959,9 +951,7 @@ class TestSecurityE2E:
         coordinator, approval_id = await setup()
 
         with pytest.raises(ApprovalExpiredError):
-            await coordinator.execute(
-                approval_id, owner_id="user-0000000000000001", actor="user"
-            )
+            await coordinator.execute(approval_id, owner_id="user-0000000000000001", actor="user")
 
         assert len(recording_tool.invocations) == 0
 
@@ -975,19 +965,15 @@ class TestAmbiguousOutcomeRecovery:
     """Ambiguous external write outcomes must not be automatically retried."""
 
     @pytest.mark.asyncio
-    async def test_ambiguous_write_enters_reconciliation(
-        self, tmp_path
-    ) -> None:
+    async def test_ambiguous_write_enters_reconciliation(self, tmp_path) -> None:
         """A write with uncertain outcome enters requires_reconciliation and is not retried."""
-        from app.repositories.execution_repository import ExecutionRepository
-        from app.repositories.audit_repository import AuditRepository
-        from app.integrations.google.repository import GoogleConnectionRepository
         from app.approval.execution import ExecutionCoordinator
-        from app.tools.registry import ToolRegistry
-        from app.repositories.approval_repository import ApprovalRepository
         from app.approval.service import ApprovalService
         from app.core.exceptions import ReconciliationRequiredError
-        from app.approval.models import ApprovalRequest
+        from app.repositories.approval_repository import ApprovalRepository
+        from app.repositories.audit_repository import AuditRepository
+        from app.repositories.execution_repository import ExecutionRepository
+        from app.tools.registry import ToolRegistry
 
         # Tool succeeds externally but coordination cannot confirm (no confirmed_no_side_effect)
         draft_tool = _RecordingTool(
@@ -1009,9 +995,7 @@ class TestAmbiguousOutcomeRecovery:
         approval_repo = ApprovalRepository(db)
         audit_repo = AuditRepository(db)
         repo = GoogleConnectionRepository(db)
-        coordinator = ExecutionCoordinator(
-            approval_repo, exec_repo, audit_repo, registry
-        )
+        coordinator = ExecutionCoordinator(approval_repo, exec_repo, audit_repo, registry)
         approval_service = ApprovalService(approval_repo, registry)
 
         connection = _make_connection()
@@ -1029,9 +1013,7 @@ class TestAmbiguousOutcomeRecovery:
         )
 
         with pytest.raises(ReconciliationRequiredError):
-            await coordinator.execute(
-                created.id, owner_id=connection.user_id, actor="user"
-            )
+            await coordinator.execute(created.id, owner_id=connection.user_id, actor="user")
 
         # Tool was invoked exactly once (not retried)
         assert len(draft_tool.invocations) == 1
