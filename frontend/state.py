@@ -22,6 +22,7 @@ _MESSAGES_KEY = "messages"
 # Approval state keys.
 _PENDING_APPROVALS_KEY = "pending_approvals"
 _CURRENT_APPROVAL_KEY = "current_approval"
+_APPROVAL_ACTION_RESULTS_KEY = "approval_action_results"
 
 # Token lifecycle metadata keys.
 _TOKEN_RECEIVED_AT_KEY = "token_received_at"
@@ -36,6 +37,7 @@ _LOGOUT_KEYS = (
     _MESSAGES_KEY,
     _PENDING_APPROVALS_KEY,
     _CURRENT_APPROVAL_KEY,
+    _APPROVAL_ACTION_RESULTS_KEY,
     _TOKEN_RECEIVED_AT_KEY,
     _TOKEN_EXPIRES_AT_KEY,
 )
@@ -55,6 +57,7 @@ def initialize_session_state() -> None:
         _MESSAGES_KEY: [],
         _PENDING_APPROVALS_KEY: [],
         _CURRENT_APPROVAL_KEY: None,
+        _APPROVAL_ACTION_RESULTS_KEY: {},
         _TOKEN_RECEIVED_AT_KEY: None,
         _TOKEN_EXPIRES_AT_KEY: None,
     }
@@ -184,6 +187,27 @@ def set_pending_approvals(approvals: list[dict[str, Any]]) -> None:
     st.session_state[_PENDING_APPROVALS_KEY] = approvals
 
 
+def get_approval_action_results() -> dict[str, dict[str, Any]]:
+    """Return action outcomes keyed by approval ID for rerun-safe rendering."""
+    return cast(
+        "dict[str, dict[str, Any]]",
+        st.session_state.get(_APPROVAL_ACTION_RESULTS_KEY, {}),
+    )
+
+
+def set_approval_action_result(approval_id: str, result: dict[str, Any]) -> None:
+    """Persist an approval action outcome across Streamlit reruns.
+
+    Keep only the most recent 20 outcomes to bound per-session state.
+    """
+    results = dict(get_approval_action_results())
+    results.pop(approval_id, None)
+    results[approval_id] = dict(result)
+    while len(results) > 20:
+        results.pop(next(iter(results)))
+    st.session_state[_APPROVAL_ACTION_RESULTS_KEY] = results
+
+
 def get_current_approval() -> dict[str, Any] | None:
     """Return the currently selected approval request, or None."""
     return st.session_state.get(_CURRENT_APPROVAL_KEY)
@@ -213,6 +237,8 @@ __all__ = [
     "is_token_expired",
     "get_pending_approvals",
     "set_pending_approvals",
+    "get_approval_action_results",
+    "set_approval_action_result",
     "get_current_approval",
     "set_current_approval",
 ]

@@ -477,3 +477,28 @@ def test_no_module_level_mutable_state() -> None:
 
 
 __all__ = []
+
+
+def test_approval_action_results_persist_and_are_bounded() -> None:
+    """Approval action outcomes survive reruns and remain bounded per session."""
+    from state import (
+        get_approval_action_results,
+        initialize_session_state,
+        set_approval_action_result,
+    )
+
+    import streamlit as st
+
+    st.session_state.clear()
+    initialize_session_state()
+    set_approval_action_result("appr-1", {"action": "execute", "status": "completed"})
+    assert get_approval_action_results()["appr-1"]["status"] == "completed"
+
+    for index in range(25):
+        set_approval_action_result(
+            f"appr-{index + 2}", {"action": "approve", "status": "approved"}
+        )
+
+    results = get_approval_action_results()
+    assert len(results) == 20
+    assert "appr-1" not in results

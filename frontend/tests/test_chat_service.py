@@ -10,9 +10,7 @@ from typing import Any
 
 import httpx
 import pytest
-from services.api_client import (
-    APIClient,
-)
+from services.api_client import APIAuthenticationError, APIClient
 from services.chat_service import CHAT_PATH, ChatError, ChatResult, ChatService
 
 # ---------------------------------------------------------------------------
@@ -184,8 +182,9 @@ def test_chat_http_401() -> None:
     client = _make_client_with_handler(handler)
     service = ChatService(client)
 
-    with pytest.raises(ChatError):
+    with pytest.raises(ChatError) as exc_info:
         service.submit_message("Hello!", conversation_id="conv-123")
+    assert isinstance(exc_info.value, APIAuthenticationError)
 
 
 def test_chat_http_403() -> None:
@@ -339,8 +338,9 @@ def test_chat_get_conversation_401() -> None:
     client = _make_client_with_handler(handler)
     service = ChatService(client)
 
-    with pytest.raises(ChatError):
+    with pytest.raises(ChatError) as exc_info:
         service.get_conversation("conv-123")
+    assert isinstance(exc_info.value, APIAuthenticationError)
 
 
 def test_chat_get_conversation_403() -> None:

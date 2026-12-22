@@ -20,12 +20,16 @@ from services.api_client import (
 APPROVALS_PATH = "/api/v1/approvals"
 
 
-class ApprovalServiceError(Exception):
+class ApprovalServiceError(APIClientError):
     """Base exception for approval service errors."""
 
 
 class ApprovalError(ApprovalServiceError):
     """Raised when an approval operation fails."""
+
+
+class ApprovalAuthenticationError(APIAuthenticationError, ApprovalError):
+    """An approval 401 that remains identifiable to UI and service callers."""
 
 
 @dataclass(frozen=True)
@@ -129,7 +133,10 @@ class ApprovalService:
                 bearer_token=bearer_token,
             )
         except APIAuthenticationError as exc:
-            raise ApprovalError("Authentication failed: invalid or expired token") from exc
+            # Preserve HTTP 401 semantics while retaining the ApprovalError API.
+            raise ApprovalAuthenticationError(
+                "Authentication failed: invalid or expired token"
+            ) from exc
         except APIClientError as exc:
             raise ApprovalError(f"Failed to list pending approvals: {exc}") from exc
 
@@ -192,7 +199,10 @@ class ApprovalService:
                 bearer_token=bearer_token,
             )
         except APIAuthenticationError as exc:
-            raise ApprovalError("Authentication failed: invalid or expired token") from exc
+            # Preserve HTTP 401 semantics while retaining the ApprovalError API.
+            raise ApprovalAuthenticationError(
+                "Authentication failed: invalid or expired token"
+            ) from exc
         except APINotFoundError:
             return None
         except APIClientError as exc:
@@ -245,7 +255,10 @@ class ApprovalService:
                 bearer_token=bearer_token,
             )
         except APIAuthenticationError as exc:
-            raise ApprovalError("Authentication failed: invalid or expired token") from exc
+            # Preserve HTTP 401 semantics while retaining the ApprovalError API.
+            raise ApprovalAuthenticationError(
+                "Authentication failed: invalid or expired token"
+            ) from exc
         except APIClientError as exc:
             raise ApprovalError(f"Approval request failed: {exc}") from exc
 
@@ -291,7 +304,10 @@ class ApprovalService:
                 bearer_token=bearer_token,
             )
         except APIAuthenticationError as exc:
-            raise ApprovalError("Authentication failed: invalid or expired token") from exc
+            # Preserve HTTP 401 semantics while retaining the ApprovalError API.
+            raise ApprovalAuthenticationError(
+                "Authentication failed: invalid or expired token"
+            ) from exc
         except APIClientError as exc:
             raise ApprovalError(f"Rejection request failed: {exc}") from exc
 
@@ -337,7 +353,10 @@ class ApprovalService:
                 bearer_token=bearer_token,
             )
         except APIAuthenticationError as exc:
-            raise ApprovalError("Authentication failed: invalid or expired token") from exc
+            # Preserve HTTP 401 semantics while retaining the ApprovalError API.
+            raise ApprovalAuthenticationError(
+                "Authentication failed: invalid or expired token"
+            ) from exc
         except APIClientError as exc:
             raise ApprovalError(f"Execution request failed: {exc}") from exc
 

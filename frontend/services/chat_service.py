@@ -21,12 +21,16 @@ from services.api_client import (
 CHAT_PATH = "/api/v1/chat"
 
 
-class ChatServiceError(Exception):
+class ChatServiceError(APIClientError):
     """Base exception for chat service errors."""
 
 
 class ChatError(ChatServiceError):
     """Raised when a chat request fails."""
+
+
+class ChatAuthenticationError(APIAuthenticationError, ChatError):
+    """A chat 401 that remains identifiable to both UI and service callers."""
 
 
 @dataclass(frozen=True)
@@ -138,7 +142,10 @@ class ChatService:
                 extra_headers={"Idempotency-Key": idempotency_key},
             )
         except APIAuthenticationError as exc:
-            raise ChatError("Authentication failed: invalid or expired token") from exc
+            # Preserve HTTP 401 semantics while retaining the ChatError API.
+            raise ChatAuthenticationError(
+                "Authentication failed: invalid or expired token"
+            ) from exc
         except APIAuthorizationError as exc:
             raise ChatError("Authorization failed") from exc
         except APIClientError as exc:
@@ -187,7 +194,10 @@ class ChatService:
                 bearer_token=bearer_token,
             )
         except APIAuthenticationError as exc:
-            raise ChatError("Authentication failed: invalid or expired token") from exc
+            # Preserve HTTP 401 semantics while retaining the ChatError API.
+            raise ChatAuthenticationError(
+                "Authentication failed: invalid or expired token"
+            ) from exc
         except APIClientError as exc:
             raise ChatError(f"Conversation retrieval failed: {exc}") from exc
 

@@ -41,9 +41,12 @@ st.subheader("Backend Health")
 
 try:
     client = APIClient.from_config(config, bearer_token=get_access_token())
-    response = client.health()
-    st.success(f"Backend reachable (HTTP {response.status_code})")
-    st.json(response.json())
+    try:
+        response = client.health()
+        st.success(f"Backend reachable (HTTP {response.status_code})")
+        st.json(response.json())
+    finally:
+        client.close()
 except APIConnectionError as exc:
     st.error(f"Cannot reach backend: {exc}")
     st.caption(

@@ -26,9 +26,9 @@ from services.api_client import (
     APIConnectionError,
     APITimeoutError,
 )
-from services.approval_service import ApprovalService
+from services.approval_service import ApprovalService, ApprovalServiceError
 from services.auth_service import AuthService, LoginError, TokenVerificationError
-from services.chat_service import ChatService
+from services.chat_service import ChatService, ChatServiceError
 from state import (
     append_message,
     clear_session,
@@ -36,7 +36,7 @@ from state import (
     get_conversation_id,
     get_current_user,
     get_messages,
-    get_pending_approvals,
+    get_approval_action_results,
     get_token_expires_at,
     initialize_session_state,
     is_authenticated,
@@ -45,6 +45,7 @@ from state import (
     set_conversation_id,
     set_current_user,
     set_pending_approvals,
+    set_approval_action_result,
     set_token_expires_at,
     set_token_received_at,
 )
@@ -94,9 +95,12 @@ def _check_backend_connectivity(base_url: str) -> None:
     """Check backend connectivity and display the result."""
     try:
         client = APIClient(base_url=base_url, timeout_seconds=5.0)
-        response = client.health()
-        st.success(f"Backend reachable: {response.status_code}")
-        st.json(response.json())
+        try:
+            response = client.health()
+            st.success(f"Backend reachable: {response.status_code}")
+            st.json(response.json())
+        finally:
+            client.close()
     except APIConnectionError as exc:
         st.error(f"Cannot reach backend: {exc}")
     except APITimeoutError as exc:
@@ -179,7 +183,7 @@ def _render_auth_gate(auth_service: AuthService) -> str | None:
     return "login"  # Unauthenticated: stop here
 
 
-def _render_authenticated_shell(auth_service: AuthService) -> None:
+def _render_authenticated_shell(client: APIClient) -> None:
     """Render the authenticated application shell."""
     user = get_current_user() or {}
 
@@ -202,9 +206,7 @@ def _render_authenticated_shell(auth_service: AuthService) -> None:
 
     st.divider()
 
-    # Build services from current settings and auth state
-    config = AppConfig.from_env()
-    client = APIClient.from_config(config, bearer_token=get_access_token())
+    # Reuse the per-run API client created by main().
     chat_service = ChatService(client)
     approval_service = ApprovalService(client)
 
@@ -230,7 +232,7 @@ def _render_authenticated_shell(auth_service: AuthService) -> None:
     st.divider()
 
     # Chat interface
-    _render_chat_interface(auth_service, chat_service, approval_service)
+    _render_chat_interface(chat_service)
 
     st.divider()
 
@@ -244,11 +246,7 @@ def _render_authenticated_shell(auth_service: AuthService) -> None:
     )
 
 
-def _render_chat_interface(
-    auth_service: AuthService,
-    chat_service: ChatService,
-    approval_service: ApprovalService,
-) -> None:
+def _render_chat_interface(chat_service: ChatService) -> None:
     """Render the chat interface for authenticated users.
 
     Displays existing conversation messages and provides a chat input
@@ -292,7 +290,7 @@ def _render_chat_interface(
                 clear_session()
                 st.rerun()
                 return
-            except APIClientError as exc:
+            except ChatServiceError as exc:
                 st.error(f"Failed to send message: {exc}")
                 return
 
@@ -324,10 +322,6 @@ def _render_approval_panel(approval_service: ApprovalService) -> None:
     """
     st.subheader("Pending Approvals")
 
-    config = AppConfig.from_env()
-    client = APIClient.from_config(config, bearer_token=get_access_token())
-    approval_service = ApprovalService(client)
-
     try:
         pending_approvals = approval_service.list_pending(bearer_token=get_access_token())
     except APIAuthenticationError:
@@ -335,9 +329,11 @@ def _render_approval_panel(approval_service: ApprovalService) -> None:
         clear_session()
         st.rerun()
         return
-    except APIClientError as exc:
+    except ApprovalServiceError as exc:
         st.error(f"Failed to load pending approvals: {exc}")
         return
+
+    _render_approval_action_results()
 
     if not pending_approvals:
         st.caption("No pending approvals.")
@@ -374,20 +370,19 @@ def _render_approval_panel(approval_service: ApprovalService) -> None:
                     disabled=approval.status != "pending",
                 ):
                     try:
-                        result = approval_service.approve(
-                            approval_id,
-                            bearer_token=get_access_token(),
+                        action = approval_service.approve(
+                            approval_id, bearer_token=get_access_token()
                         )
-                        st.success(f"Approved '{tool_name}'")
-                        set_pending_approvals(
-                            [a for a in get_pending_approvals() if a.approval_id != approval_id]
+                        set_approval_action_result(
+                            approval_id,
+                            {"action": "approve", "status": action.status},
                         )
                         st.rerun()
                     except APIAuthenticationError:
                         st.error("Session expired. Please log in again.")
                         clear_session()
                         st.rerun()
-                    except APIClientError as exc:
+                    except ApprovalServiceError as exc:
                         st.error(f"Failed to approve: {exc}")
 
             with col2:
@@ -398,20 +393,19 @@ def _render_approval_panel(approval_service: ApprovalService) -> None:
                     disabled=approval.status != "pending",
                 ):
                     try:
-                        result = approval_service.reject(
-                            approval_id,
-                            bearer_token=get_access_token(),
+                        action = approval_service.reject(
+                            approval_id, bearer_token=get_access_token()
                         )
-                        st.info(f"Rejected '{tool_name}'")
-                        set_pending_approvals(
-                            [a for a in get_pending_approvals() if a.approval_id != approval_id]
+                        set_approval_action_result(
+                            approval_id,
+                            {"action": "reject", "status": action.status},
                         )
                         st.rerun()
                     except APIAuthenticationError:
                         st.error("Session expired. Please log in again.")
                         clear_session()
                         st.rerun()
-                    except APIClientError as exc:
+                    except ApprovalServiceError as exc:
                         st.error(f"Failed to reject: {exc}")
 
             with col3:
@@ -422,27 +416,65 @@ def _render_approval_panel(approval_service: ApprovalService) -> None:
                     disabled=approval.status != "approved",
                 ):
                     try:
-                        result = approval_service.execute(
-                            approval_id,
-                            bearer_token=get_access_token(),
+                        action = approval_service.execute(
+                            approval_id, bearer_token=get_access_token()
                         )
-                        st.success(f"Executed '{tool_name}'")
-                        set_pending_approvals(
-                            [a for a in get_pending_approvals() if a.approval_id != approval_id]
+                        set_approval_action_result(
+                            approval_id,
+                            {
+                                "action": "execute",
+                                "status": action.status,
+                                "execution_result": action.execution_result,
+                                "execution_error": action.execution_error,
+                                "reconciliation_notes": action.reconciliation_notes,
+                                "executed_at": action.executed_at,
+                            },
                         )
                         st.rerun()
                     except APIAuthenticationError:
                         st.error("Session expired. Please log in again.")
                         clear_session()
                         st.rerun()
-                    except APIClientError as exc:
+                    except ApprovalServiceError as exc:
                         st.error(f"Failed to execute: {exc}")
 
-            if result.execution_result:
-                with st.expander("Execution Result"):
-                    st.json(result.execution_result)
-            if result.execution_error:
-                st.error(f"Execution error: {result.execution_error}")
+
+def _render_approval_action_results() -> None:
+    """Render persisted approval outcomes after Streamlit reruns."""
+    results = get_approval_action_results()
+    if not results:
+        return
+
+    st.subheader("Recent Approval Actions")
+    for approval_id, result in results.items():
+        action = result.get("action", "action")
+        status = str(result.get("status", "unknown"))
+        st.caption(f"{action.title()} — {approval_id}: {status}")
+
+        if action == "execute":
+            if status == "completed":
+                st.success(f"Execution completed for {approval_id}.")
+                execution_result = result.get("execution_result")
+                if execution_result is not None:
+                    with st.expander(f"Execution result — {approval_id}"):
+                        st.json(execution_result)
+            elif status == "requires_reconciliation":
+                st.warning(
+                    f"Execution for {approval_id} requires manual reconciliation."
+                )
+                if result.get("reconciliation_notes"):
+                    st.write(result["reconciliation_notes"])
+            elif status == "failed":
+                st.error(
+                    result.get("execution_error")
+                    or f"Execution failed for {approval_id}."
+                )
+            else:
+                st.info(f"Execution status for {approval_id}: {status}")
+        elif action == "approve":
+            st.success(f"Approval action recorded: {status}.")
+        elif action == "reject":
+            st.info(f"Rejection action recorded: {status}.")
 
 
 def _render_system_status_standalone(auth_service: AuthService) -> None:
@@ -464,9 +496,12 @@ def _render_system_status_standalone(auth_service: AuthService) -> None:
 
     try:
         client = APIClient.from_config(config, bearer_token=get_access_token())
-        response = client.health()
-        st.success(f"Backend reachable (HTTP {response.status_code})")
-        st.json(response.json())
+        try:
+            response = client.health()
+            st.success(f"Backend reachable (HTTP {response.status_code})")
+            st.json(response.json())
+        finally:
+            client.close()
     except APIAuthenticationError:
         st.error("Session expired or invalid token. Please log in again.")
         clear_session()
@@ -491,22 +526,24 @@ def main() -> None:
     # Initialize session state exactly once per session.
     initialize_session_state()
 
-    # Build the auth service. The client is created fresh per run; tokens are
-    # supplied from session state on each request.
+    # One per-run client is shared by the auth, chat, and approval services.
     config = AppConfig.from_env()
     client = APIClient.from_config(config, bearer_token=get_access_token())
-    auth_service = AuthService(client)
+    try:
+        auth_service = AuthService(client)
 
-    # Render the sidebar (always visible).
-    _render_sidebar()
+        # Render the sidebar (always visible).
+        _render_sidebar()
 
-    # Route based on authentication state.
-    route = _render_auth_gate(auth_service)
-    if route == "login":
-        return  # Stop rendering; login form is already shown.
+        # Route based on authentication state.
+        route = _render_auth_gate(auth_service)
+        if route == "login":
+            return  # Client is closed by finally.
 
-    # Authenticated: render the main shell.
-    _render_authenticated_shell(auth_service)
+        # Authenticated: render the main shell.
+        _render_authenticated_shell(client)
+    finally:
+        client.close()
 
 
 if __name__ == "__main__":

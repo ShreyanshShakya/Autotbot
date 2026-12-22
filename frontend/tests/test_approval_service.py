@@ -10,9 +10,7 @@ from typing import Any
 
 import httpx
 import pytest
-from services.api_client import (
-    APIClient,
-)
+from services.api_client import APIAuthenticationError, APIClient
 from services.approval_service import (
     ApprovalError,
     ApprovalRequest,
@@ -184,8 +182,9 @@ def test_approve_401() -> None:
     client = _make_client_with_handler(handler)
     service = ApprovalService(client)
 
-    with pytest.raises(ApprovalError):
+    with pytest.raises(ApprovalError) as exc_info:
         service.approve("appr-123")
+    assert isinstance(exc_info.value, APIAuthenticationError)
 
 
 # ---------------------------------------------------------------------------
