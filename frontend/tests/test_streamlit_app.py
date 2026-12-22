@@ -9,7 +9,7 @@ from typing import Any
 import streamlit as st
 
 import streamlit_app
-from state import initialize_session_state
+from state import get_messages, initialize_session_state, set_conversation_id
 
 
 class _FakeStreamlit:
@@ -19,7 +19,7 @@ class _FakeStreamlit:
         self.rendered: list[tuple[str, Any]] = []
 
     def __getattr__(self, name: str) -> Any:
-        if name in {"container", "expander"}:
+        if name in {"container", "expander", "chat_message"}:
             return lambda *args, **kwargs: nullcontext()
         if name == "columns":
             return lambda count: [nullcontext() for _ in range(count)]
@@ -108,3 +108,50 @@ def test_execution_outcomes_are_rendered_from_session_state() -> None:
             )
     finally:
         streamlit_app.st = original_st
+
+def test_chat_interface_rehydrates_persisted_history() -> None:
+    """An empty local transcript is restored from the backend conversation."""
+    st.session_state.clear()
+    initialize_session_state()
+    set_conversation_id("conv-restore")
+
+    fake_st = _FakeStreamlit()
+    original_st = streamlit_app.st
+    streamlit_app.st = fake_st  # type: ignore[assignment]
+
+    class _ChatService:
+        def get_conversation(
+            self, conversation_id: str, bearer_token: str | None = None
+        ) -> list[Any]:
+            assert conversation_id == "conv-restore"
+            return [
+                SimpleNamespace(
+                    role="user",
+                    content="Persisted question",
+                    tool_calls=None,
+                    tool_call_id=None,
+                    created_at="2026-12-22T10:00:00",
+                ),
+                SimpleNamespace(
+                    role="assistant",
+                    content="Persisted answer",
+                    tool_calls=None,
+                    tool_call_id=None,
+                    created_at="2026-12-22T10:00:01",
+                ),
+            ]
+
+    try:
+        streamlit_app._render_chat_interface(_ChatService())  # type: ignore[arg-type]
+    finally:
+        streamlit_app.st = original_st
+
+    assert [item["content"] for item in get_messages()] == [
+        "Persisted question",
+        "Persisted answer",
+    ]
+    assert any(
+        name == "write" and value == "Persisted question"
+        for name, value in fake_st.rendered
+    )
+
