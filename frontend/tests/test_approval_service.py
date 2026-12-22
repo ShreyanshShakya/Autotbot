@@ -261,6 +261,44 @@ def test_execute_success() -> None:
     assert result.execution_result == {"draft_id": "draft-123"}
 
 
+def test_execute_reconciles_persisted_outcome_after_conflict() -> None:
+    """A failed execute response is reconciled against persisted backend state."""
+    approval_id = "0123456789abcdef"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            assert request.url.path == f"/api/v1/approvals/{approval_id}/execute"
+            return httpx.Response(
+                409,
+                text='{"error":{"code":"reconciliation_required","message":"Provider outcome uncertain"}}',
+                request=request,
+                headers={"content-type": "application/json"},
+            )
+        assert request.method == "GET"
+        assert request.url.path == f"/api/v1/approvals/{approval_id}"
+        return httpx.Response(
+            200,
+            text=(
+                '{"id":"0123456789abcdef","tool_name":"create_email_draft",'
+                '"arguments":{},"status":"requires_reconciliation",'
+                '"created_at":"2024-01-01T00:00:00",'
+                '"updated_at":"2024-01-01T00:00:01",'
+                '"execution_error":"Provider outcome uncertain",'
+                '"executed_at":"2024-01-01T00:00:01",'
+                '"reconciliation_notes":"Check provider state"}'
+            ),
+            request=request,
+            headers={"content-type": "application/json"},
+        )
+
+    service = ApprovalService(_make_client_with_handler(handler))
+    result = service.execute(approval_id)
+
+    assert result.approval_id == approval_id
+    assert result.status == "requires_reconciliation"
+    assert result.reconciliation_notes == "Check provider state"
+
+
 def test_execute_404() -> None:
     """HTTP 404 on execute raises ApprovalError."""
 
