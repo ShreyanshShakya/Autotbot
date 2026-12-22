@@ -7,7 +7,7 @@ not write persistence records, reimplement lifecycle policy, or invoke tools dir
 
 - **Base path:** `/api/v1`
 - **Content type:** `application/json`
-- **Authentication:** none in M1.2D (see [Limitations](#limitations))
+- **Authentication:** JWT bearer authentication is required for protected approval, chat, and integration routes; `GET /api/v1/health` remains public.
 - **Interactive docs:** `/docs`, `/redoc`, and the schema at `/openapi.json`
 - **Source:** `backend/app/api/` and `backend/app/main.py`
 
@@ -398,20 +398,26 @@ Examples:
   `409`; an approved request can be claimed and executed at most once.
 - **OpenAPI:** `/openapi.json` documents the six approval routes plus health, strict
   request/response schemas, custom `ErrorResponse` models for `404`/`409`/`422`/`500`,
-  query bounds, and no security schemes (since no auth is implemented).
+  query bounds, and bearer-token security for protected routes.
 
-## Limitations
+## Current Scope and Limitations
 
-- **No authentication or authorization.** Do not expose this API as a trusted
-  external service. Any caller can create/approve/reject/execute requests and supply
-  arbitrary `actor` labels. Request authentication/authorization is deferred.
-- **No approval inbox UI or orchestrator integration.** The agent orchestrator is not
-  yet wired to `ApprovalService`/`ExecutionCoordinator`; these routes are the M1.2D
-  HTTP foundation only.
-- **No Google Workspace integrations.** Google Sheets, Gmail, and Google Calendar
-  clients/tools are not implemented (planned for M2). Only the M1.1 mock tools are
-  registered by default; `create_note` is simulated.
-- **No automatic retries, background expiry/reconciliation workers, or distributed
-  locking.** The `executing` state is never auto-reclaimed after a crash and there is
-  no HTTP route to mutate a `requires_reconciliation` request; reconciliation is an
-  explicit operator/application-layer action.
+- **Authentication is enabled.** Protected routes validate JWT bearer tokens and
+  enforce user ownership. The development token-issuance flow is not suitable for
+  production identity or public deployment. The health endpoint is intentionally
+  public.
+- **Approval and chat APIs are integrated.** The authenticated chat endpoint
+  persists owner-scoped conversations, supports the optional `Idempotency-Key`
+  header, and returns pending approval metadata. The frontend retrieves persisted
+  conversation history through `GET /api/v1/chat/{conversation_id}`.
+- **Google Workspace backend integration is distinct from frontend UX.** OAuth
+  routes and Workspace tool integrations exist in the backend; a complete browser
+  connection/status experience in the Streamlit frontend is not yet delivered.
+- **No frontend database access.** The Streamlit application communicates only
+  through the HTTP API. Persistence and lifecycle policy remain backend-owned.
+- **No automatic retries or crash recovery for an approval in `executing`.**
+  Ambiguous external outcomes remain in `requires_reconciliation` (or `executing`
+  if recording reconciliation itself failed) and must not be retried blindly.
+
+For chat request/response fields and conversation ownership, see
+`backend/app/api/routes/chat.py` and the generated OpenAPI schema at `/openapi.json`.
