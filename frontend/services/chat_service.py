@@ -108,9 +108,8 @@ class ChatService:
         """Send a chat message to the backend.
 
         Calls POST /api/v1/chat with the authenticated user's bearer token.
-        Generates a unique idempotency key for each logical message submission
-        so that retries of the same request are safely deduplicated by the
-        backend.
+        Uses a caller-supplied key for a pending logical submission, or generates
+        one when called directly, so the backend can deduplicate retries.
 
         Args:
             message: The user's message text.
