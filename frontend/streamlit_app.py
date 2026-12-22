@@ -48,57 +48,8 @@ from state import (
     set_pending_approvals,
     set_token_expires_at,
     set_token_received_at,
-)""Autobot Streamlit frontend — authenticated chat and approval workspace.
-
-The frontend communicates with the FastAPI backend through HTTP services.
-The backend remains authoritative for authentication, conversation history,
-approval ownership, lifecycle transitions, and execution outcomes. Google
-Workspace OAuth backend routes exist, but browser-facing connection UX is
-not yet implemented in this frontend.
-"""
-
-from __future__ import annotations
-
-from datetime import datetime, timezone
-import uuid
-
-import streamlit as st
-from services.api_client import (
-    APIAuthenticationError,
-    APIClient,
-    APIClientError,
-    APIConnectionError,
-    APITimeoutError,
 )
-from services.approval_service import ApprovalService, ApprovalServiceError
-from services.auth_service import AuthService, LoginError, TokenVerificationError
-from services.chat_service import ChatService, ChatServiceError
-from state import (
-    append_message,
-    clear_session,
-    get_access_token,
-    get_conversation_id,
-    get_current_user,
-    get_messages,
-    get_chat_submission,
-    set_chat_submission,
-    clear_chat_submission,
-    get_history_loaded_conversation_id,
-    set_history_loaded_conversation_id,
-    replace_messages,
-    get_approval_action_results,
-    get_token_expires_at,
-    initialize_session_state,
-    is_authenticated,
-    is_token_expired,
-    set_access_token,
-    set_conversation_id,
-    set_current_user,
-    set_pending_approvals,
-    set_approval_action_result,
-    set_token_expires_at,
-    set_token_received_at,
-)
+
 from utils.config import AppConfig
 
 PAGE_TITLE = "Autobot"
