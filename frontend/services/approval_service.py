@@ -369,10 +369,14 @@ class ApprovalService:
                 current = None
 
             if current is not None and current.status in {
+                "pending",
+                "approved",
+                "rejected",
+                "expired",
+                "executing",
                 "completed",
                 "failed",
                 "requires_reconciliation",
-                "executing",
             }:
                 return ApprovalResult(
                     approval_id=current.approval_id,
