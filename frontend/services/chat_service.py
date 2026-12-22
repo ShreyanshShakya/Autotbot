@@ -163,7 +163,7 @@ class ChatService:
             status=payload.get("status", "unknown"),
             iterations=payload.get("iterations", 0),
             tool_executions=payload.get("tool_executions", []),
-            pending_actions=payload.get("pending_actions", []),
+            pending_actions=payload.get("pending_approvals", payload.get("pending_actions", [])),
             error=payload.get("error"),
         )
 
