@@ -361,6 +361,13 @@ def _render_chat_interface(chat_service: ChatService) -> None:
 
         conversation_id = get_conversation_id()
         pending_message, pending_key = get_chat_submission()
+        if pending_message and pending_key and pending_message != prompt.strip():
+            st.error(
+                "A previous chat submission has an unresolved outcome. "
+                "Retry that exact message first; sending a different message "
+                "could duplicate an external action."
+            )
+            return
         if pending_message == prompt.strip() and pending_key:
             idempotency_key = pending_key
         else:
