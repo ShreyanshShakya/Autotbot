@@ -299,6 +299,23 @@ def test_execute_reconciles_persisted_outcome_after_conflict() -> None:
     assert result.reconciliation_notes == "Check provider state"
 
 
+def test_execute_401_preserves_authentication_error() -> None:
+    """Execution authentication failures must reach the UI auth handler."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            401,
+            text='{"error":{"code":"authentication_error","message":"Invalid token"}}',
+            request=request,
+        )
+
+    service = ApprovalService(_make_client_with_handler(handler))
+
+    with pytest.raises(ApprovalError) as exc_info:
+        service.execute("0123456789abcdef")
+    assert isinstance(exc_info.value, APIAuthenticationError)
+
+
 def test_execute_404() -> None:
     """HTTP 404 on execute raises ApprovalError."""
 
