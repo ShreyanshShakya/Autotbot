@@ -99,7 +99,7 @@ Autobot follows a modular, layered architecture that separates concerns between 
 ### `app/api/routes/health.py` — Health Endpoint
 - `GET /api/v1/health` — Service health check
 - Returns service status and name
-- No authentication required
+- Public health endpoint; protected API routes require JWT bearer authentication
 
 ### `app/api/` — Approval HTTP API (M1.2D)
 - `dependencies.py` — FastAPI dependencies returning the lifespan-owned `ApprovalService` and `ExecutionCoordinator` from `app.state`; tests can override them with `app.dependency_overrides`
@@ -107,7 +107,7 @@ Autobot follows a modular, layered architecture that separates concerns between 
 - `routes/approvals.py` — `POST /api/v1/approvals`, `GET /api/v1/approvals/pending`, `GET /api/v1/approvals/{approval_id}`, and `POST .../{approve,reject,execute}`; routes call only `ApprovalService` or `ExecutionCoordinator`, never tools or repositories directly
 - `errors.py` — Centralized exception handlers mapping domain, validation, HTTP, persistence, and unexpected errors to structured responses with stable machine-readable codes, sanitized messages/details, and no stack traces or SQL/internal text
 - **Status: ✅ Implemented in M1.2D**
-- No authentication/authorization, approval inbox UI, orchestrator integration, or Google Workspace routes are included; see [`docs/api.md`](api.md).
+- JWT authentication, chat orchestration, and Google OAuth/Workspace backend routes were added in later milestones; the Streamlit approval UI is delivered in M3.3. The browser-facing Google connection UI remains pending; see [`docs/api.md`](api.md).
 
 ### `app/agent/llm_client.py` — LLM Integration
 - `LLMClient` — AsyncOpenAI wrapper for OpenRouter
@@ -151,7 +151,7 @@ Autobot follows a modular, layered architecture that separates concerns between 
 - `service.py` — `ApprovalService` validation, lifecycle, listing, and expiry; optional `get_by_id()` returns `None` while operations requiring an existing request raise `ApprovalNotFoundError` (M1.2C)
 - `execution.py` — `ExecutionCoordinator` revalidation, persisted expiry, registry-snapshot checks, atomic claim, execution, confirmed/ambiguous outcomes (M1.2C)
 - `app/api/` — HTTP API foundation over the service and coordinator with strict schemas, shared lifespan resources, six approval/execution routes, and centralized structured errors (M1.2D)
-- **Status: ✅ Implemented through M1.2D (HTTP API foundation); orchestrator integration, inbox UI, and authentication remain deferred**
+- **Status: Backend API, JWT authentication, and chat/orchestrator integration are implemented; Streamlit approval UI is delivered in M3.3. Google Workspace frontend connection UX remains pending.**
 - The HTTP retrieval route maps a `None` `get_by_id()` lookup and `ApprovalNotFoundError` from mutation/execution operations to HTTP 404 without changing the optional lookup contract.
 - See [`docs/approval-engine.md`](approval-engine.md) for lifecycle, transaction boundaries, failure/reconciliation semantics, and limitations, and [`docs/api.md`](api.md) for the HTTP contract.
 
@@ -359,7 +359,7 @@ The `ToolRegistry` is the central authority for tool management:
 
 ---
 
-**Note:** This document describes the architecture as of M1.2D. The following components are implemented:
+**Historical baseline:** This document originated during M1.2D. Later implementation status is summarized below; individual module descriptions above retain their original milestone labels where useful.
 
 - ✅ Foundation: Configuration, API, tool infrastructure, LLM client
 - ✅ M1.1: Agent orchestration loop, conversation management, permission enforcement, mock tools
@@ -370,3 +370,16 @@ The `ToolRegistry` is the central authority for tool management:
 - 🔄 Planned/Deferred: API authentication/authorization, approval inbox UI, orchestrator integration with the approval service, background workers, Google Workspace integrations (M2), frontend, production hardening, multi-tenancy
 
 The agent execution loop currently runs with mock tools and enforces application-level permissions; it is not yet wired to the approval service. The approval HTTP API has no authentication. Google integrations are not yet implemented.
+
+## Later Milestone Status (M2–M3.3)
+
+- JWT bearer authentication and user-scoped authorization protect API routes.
+- Chat routes persist owner-scoped conversations and support idempotent submissions.
+- Google OAuth routes and Workspace backend tools are present; browser-facing
+  Streamlit connection/status UX is not yet complete.
+- The Streamlit frontend provides development login, chat, pending approvals,
+  approve/reject, approved-action execution, and execution/reconciliation results.
+- The frontend consumes backend conversation history and keeps retry idempotency
+  keys in session state for an unresolved logical submission.
+
+See docs/api.md and frontend/README.md for current API and frontend scope.
