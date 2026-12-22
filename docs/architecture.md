@@ -349,9 +349,7 @@ The `ToolRegistry` is the central authority for tool management:
 | Tool Base | `base.py` | ✅ Implemented |
 | Tool Registry | `registry.py` | ✅ Implemented |
 | Mock Tools | `mock_tools.py` | ✅ M1.1 Implemented |
-| Sheets Tool | `tools/google/sheets.py` | ✅ Backend integration (M2) |
-| Gmail Tool | `tools/google/gmail.py` | ✅ Backend integration (M2) |
-| Calendar Tool | `tools/google/calendar.py` | ✅ Backend integration (M2) |
+| Google Workspace integration | `integrations/google/` and `api/routes/google.py` | ✅ Backend OAuth/integration layer (M2) |
 | Auth Manager | `auth/` | ✅ JWT authentication (M2) |
 | Approval Engine | `approval/models.py`, `approval/service.py`, `approval/execution.py` | ✅ M1.2A–C Implemented |
 | Approval HTTP API | `api/dependencies.py`, `api/schemas.py`, `api/errors.py`, `api/routes/approvals.py` | ✅ M1.2D Implemented |
