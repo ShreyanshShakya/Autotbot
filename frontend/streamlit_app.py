@@ -333,7 +333,7 @@ def _render_approval_panel(approval_service: ApprovalService) -> None:
         st.error(f"Failed to load pending approvals: {exc}")
         return
 
-    _render_approval_action_results()
+    _render_approval_action_results(approval_service)
 
     if not pending_approvals:
         st.caption("No pending approvals.")
@@ -439,7 +439,7 @@ def _render_approval_panel(approval_service: ApprovalService) -> None:
                         st.error(f"Failed to execute: {exc}")
 
 
-def _render_approval_action_results() -> None:
+def _render_approval_action_results(approval_service: ApprovalService | None = None) -> None:
     """Render persisted approval outcomes after Streamlit reruns."""
     results = get_approval_action_results()
     if not results:
@@ -473,6 +473,48 @@ def _render_approval_action_results() -> None:
                 st.info(f"Execution status for {approval_id}: {status}")
         elif action == "approve":
             st.success(f"Approval action recorded: {status}.")
+            # Approved items no longer appear in GET /approvals/pending.
+            # Keep the approved ID in session action results and execute from
+            # here, using the backend's owner-scoped current state as authority.
+            if status == "approved" and approval_service is not None:
+                if st.button(
+                    "Execute approved action",
+                    key=f"execute_approved_{approval_id}",
+                    use_container_width=True,
+                ):
+                    try:
+                        current = approval_service.get_by_id(
+                            approval_id, bearer_token=get_access_token()
+                        )
+                        if current is None:
+                            st.error("Approval no longer exists or is inaccessible.")
+                        elif current.status != "approved":
+                            st.warning(
+                                f"Execution is unavailable: current approval status is "
+                                f"{current.status}."
+                            )
+                        else:
+                            action_result = approval_service.execute(
+                                approval_id, bearer_token=get_access_token()
+                            )
+                            set_approval_action_result(
+                                approval_id,
+                                {
+                                    "action": "execute",
+                                    "status": action_result.status,
+                                    "execution_result": action_result.execution_result,
+                                    "execution_error": action_result.execution_error,
+                                    "reconciliation_notes": action_result.reconciliation_notes,
+                                    "executed_at": action_result.executed_at,
+                                },
+                            )
+                            st.rerun()
+                    except APIAuthenticationError:
+                        st.error("Session expired. Please log in again.")
+                        clear_session()
+                        st.rerun()
+                    except ApprovalServiceError as exc:
+                        st.error(f"Execution outcome could not be confirmed: {exc}")
         elif action == "reject":
             st.info(f"Rejection action recorded: {status}.")
 
