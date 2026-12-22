@@ -146,6 +146,11 @@ def get_messages() -> list[dict[str, Any]]:
     return cast("list[dict[str, Any]]", st.session_state.get(_MESSAGES_KEY, []))
 
 
+def replace_messages(messages: list[dict[str, Any]]) -> None:
+    """Replace local transcript with backend-authoritative history."""
+    st.session_state[_MESSAGES_KEY] = list(messages)
+
+
 def append_message(message: dict[str, Any]) -> None:
     """Append a message to the conversation history."""
     messages = st.session_state.get(_MESSAGES_KEY, [])
@@ -273,6 +278,7 @@ __all__ = [
     "get_history_loaded_conversation_id",
     "set_history_loaded_conversation_id",
     "append_message",
+    "replace_messages",
     "clear_session",
     "get_token_received_at",
     "set_token_received_at",
