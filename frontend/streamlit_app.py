@@ -17,6 +17,7 @@ milestone.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import uuid
 
 import streamlit as st
 from services.api_client import (
@@ -36,6 +37,12 @@ from state import (
     get_conversation_id,
     get_current_user,
     get_messages,
+    get_chat_submission,
+    set_chat_submission,
+    clear_chat_submission,
+    get_history_loaded_conversation_id,
+    set_history_loaded_conversation_id,
+    replace_messages,
     get_approval_action_results,
     get_token_expires_at,
     initialize_session_state,
@@ -255,6 +262,39 @@ def _render_chat_interface(chat_service: ChatService) -> None:
     """
     st.subheader("Chat")
 
+    # Rehydrate an empty local transcript from the backend's persisted
+    # conversation. This also supports a restored conversation ID in session.
+    conversation_id = get_conversation_id()
+    if (
+        conversation_id
+        and get_history_loaded_conversation_id() != conversation_id
+        and not get_messages()
+    ):
+        try:
+            history = chat_service.get_conversation(
+                conversation_id, bearer_token=get_access_token()
+            )
+            replace_messages(
+                [
+                    {
+                        "role": item.role,
+                        "content": item.content,
+                        "tool_calls": item.tool_calls,
+                        "tool_call_id": item.tool_call_id,
+                        "created_at": item.created_at,
+                    }
+                    for item in history
+                ]
+            )
+            set_history_loaded_conversation_id(conversation_id)
+        except APIAuthenticationError:
+            st.error("Session expired. Please log in again.")
+            clear_session()
+            st.rerun()
+            return
+        except ChatServiceError as exc:
+            st.error(f"Failed to restore conversation history: {exc}")
+
     # Display existing conversation messages
     messages = get_messages()
     if messages:
@@ -277,6 +317,12 @@ def _render_chat_interface(chat_service: ChatService) -> None:
             return
 
         conversation_id = get_conversation_id()
+        pending_message, pending_key = get_chat_submission()
+        if pending_message == prompt.strip() and pending_key:
+            idempotency_key = pending_key
+        else:
+            idempotency_key = str(uuid.uuid4())
+            set_chat_submission(prompt.strip(), idempotency_key)
 
         with st.spinner("Sending message..."):
             try:
@@ -284,6 +330,7 @@ def _render_chat_interface(chat_service: ChatService) -> None:
                     prompt.strip(),
                     conversation_id=conversation_id,
                     bearer_token=get_access_token(),
+                    idempotency_key=idempotency_key,
                 )
             except APIAuthenticationError:
                 st.error("Session expired or invalid token. Please log in again.")
@@ -293,6 +340,10 @@ def _render_chat_interface(chat_service: ChatService) -> None:
             except ChatServiceError as exc:
                 st.error(f"Failed to send message: {exc}")
                 return
+
+        # A successful response resolves this logical submission; the next
+        # user message receives a fresh idempotency key.
+        clear_chat_submission()
 
         # Store the conversation ID for subsequent messages
         if result.conversation_id:
