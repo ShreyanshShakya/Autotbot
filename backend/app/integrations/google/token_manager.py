@@ -13,6 +13,7 @@ Handles the lifecycle of Google OAuth credentials:
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import suppress
 from datetime import datetime, timedelta
 from typing import Any
@@ -60,7 +61,7 @@ class TokenManager:
         self._http_client = http_client or httpx.AsyncClient(
             timeout=settings.google_api_timeout_seconds
         )
-        self._refresh_locks: dict[str, bool] = {}
+        self._refresh_locks: dict[str, asyncio.Lock] = {}
 
     async def get_valid_credentials(
         self,
@@ -192,14 +193,11 @@ class TokenManager:
                 {"connection_id": connection.id},
             )
 
-        # Atomic claim: prevent concurrent refreshes for the same connection
+        # Atomic lock: prevent concurrent refreshes for the same connection
         lock_key = connection.id
-        if lock_key in self._refresh_locks:
-            # Another refresh is in progress; wait briefly and re-check
-            import asyncio
-
-            await asyncio.sleep(0.5)
-            # Re-fetch the connection to see if it was refreshed
+        lock = self._refresh_locks.setdefault(lock_key, asyncio.Lock())
+        async with lock:
+            # Re-check if another coroutine already refreshed while waiting
             refreshed = await self._connection_repository.get_by_id(connection.id, user_id=user_id)
             if (
                 refreshed is not None
@@ -207,12 +205,7 @@ class TokenManager:
                 and refreshed.token_expiry > utc_now()
             ):
                 return self._credential_manager.decrypt(refreshed.encrypted_credentials)
-
-        self._refresh_locks[lock_key] = True
-        try:
             return await self._perform_refresh(connection, current_credentials, user_id)
-        finally:
-            self._refresh_locks.pop(lock_key, None)
 
     async def _perform_refresh(
         self,
