@@ -363,6 +363,8 @@ class ApprovalService:
             # owner-scoped read endpoint before presenting a generic failure.
             try:
                 current = self.get_by_id(approval_id, bearer_token=bearer_token)
+            except APIAuthenticationError:
+                raise
             except ApprovalServiceError:
                 current = None
 
