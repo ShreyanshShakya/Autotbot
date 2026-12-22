@@ -42,7 +42,7 @@ def test_pending_approval_panel_renders_without_action_click() -> None:
     streamlit_app.st = fake_st  # type: ignore[assignment]
 
     approval = SimpleNamespace(
-        approval_id="appr-123",
+        approval_id="0123456789abcdef",
         tool_name="create_email_draft",
         status="pending",
         created_at="2026-12-22T10:00:00Z",
@@ -96,7 +96,7 @@ def test_execution_outcomes_are_rendered_from_session_state() -> None:
         for result, expected_method, expected_text in cases:
             st.session_state.clear()
             initialize_session_state()
-            set_approval_action_result("appr-123", result)
+            set_approval_action_result("0123456789abcdef", result)
             fake_st = _FakeStreamlit()
             streamlit_app.st = fake_st  # type: ignore[assignment]
 
