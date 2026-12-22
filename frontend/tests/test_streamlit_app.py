@@ -109,6 +109,7 @@ def test_execution_outcomes_are_rendered_from_session_state() -> None:
     finally:
         streamlit_app.st = original_st
 
+
 def test_chat_interface_rehydrates_persisted_history() -> None:
     """An empty local transcript is restored from the backend conversation."""
     st.session_state.clear()
