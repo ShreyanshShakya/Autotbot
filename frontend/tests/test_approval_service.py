@@ -63,7 +63,7 @@ def test_list_pending_success() -> None:
         assert request.url.path == "/api/v1/approvals/pending"
         return httpx.Response(
             200,
-            text='{"items":[{"approval_id":"appr-1","tool_name":"create_email_draft","arguments":{"to":"a@b.com"},"status":"pending","created_at":"2024-01-01T00:00:00","updated_at":"2024-01-01T00:00:00"}]}',
+            text='{"items":[{"id":"0123456789abcdef","tool_name":"create_email_draft","arguments":{"to":"a@b.com"},"status":"pending","created_at":"2024-01-01T00:00:00","updated_at":"2024-01-01T00:00:00"}]}',
             request=request,
             headers={"content-type": "application/json"},
         )
@@ -75,7 +75,7 @@ def test_list_pending_success() -> None:
 
     assert len(results) == 1
     assert isinstance(results[0], ApprovalRequest)
-    assert results[0].approval_id == "appr-1"
+    assert results[0].approval_id == "0123456789abcdef"
     assert results[0].tool_name == "create_email_draft"
     assert results[0].arguments == {"to": "a@b.com"}
     assert results[0].status == "pending"
@@ -108,10 +108,10 @@ def test_get_by_id_success() -> None:
     """GET /api/v1/approvals/{id} returns an ApprovalRequest."""
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/api/v1/approvals/appr-123"
+        assert request.url.path == "/api/v1/approvals/0123456789abcdef"
         return httpx.Response(
             200,
-            text='{"approval_id":"appr-123","tool_name":"create_email_draft","arguments":{"to":"a@b.com"},"status":"pending","created_at":"2024-01-01T00:00:00","updated_at":"2024-01-01T00:00:00"}',
+            text='{"id":"0123456789abcdef","tool_name":"create_email_draft","arguments":{"to":"a@b.com"},"status":"pending","created_at":"2024-01-01T00:00:00","updated_at":"2024-01-01T00:00:00"}',
             request=request,
             headers={"content-type": "application/json"},
         )
@@ -119,10 +119,10 @@ def test_get_by_id_success() -> None:
     client = _make_client_with_handler(handler)
     service = ApprovalService(client)
 
-    result = service.get_by_id("appr-123")
+    result = service.get_by_id("0123456789abcdef")
 
     assert isinstance(result, ApprovalRequest)
-    assert result.approval_id == "appr-123"
+    assert result.approval_id == "0123456789abcdef"
     assert result.tool_name == "create_email_draft"
     assert result.status == "pending"
 
@@ -149,11 +149,11 @@ def test_approve_success() -> None:
     """POST /api/v1/approvals/{id}/approve returns an ApprovalResult."""
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/api/v1/approvals/appr-123/approve"
+        assert request.url.path == "/api/v1/approvals/0123456789abcdef/approve"
         assert request.method == "POST"
         return httpx.Response(
             200,
-            text='{"approval_id":"appr-123","tool_name":"create_email_draft","status":"approved","arguments":{"to":"a@b.com"}}',
+            text='{"id":"0123456789abcdef","tool_name":"create_email_draft","status":"approved","arguments":{"to":"a@b.com"}}',
             request=request,
             headers={"content-type": "application/json"},
         )
@@ -161,10 +161,10 @@ def test_approve_success() -> None:
     client = _make_client_with_handler(handler)
     service = ApprovalService(client)
 
-    result = service.approve("appr-123")
+    result = service.approve("0123456789abcdef")
 
     assert isinstance(result, ApprovalResult)
-    assert result.approval_id == "appr-123"
+    assert result.approval_id == "0123456789abcdef"
     assert result.tool_name == "create_email_draft"
     assert result.status == "approved"
 
@@ -183,7 +183,7 @@ def test_approve_401() -> None:
     service = ApprovalService(client)
 
     with pytest.raises(ApprovalError) as exc_info:
-        service.approve("appr-123")
+        service.approve("0123456789abcdef")
     assert isinstance(exc_info.value, APIAuthenticationError)
 
 
@@ -196,11 +196,11 @@ def test_reject_success() -> None:
     """POST /api/v1/approvals/{id}/reject returns an ApprovalResult."""
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/api/v1/approvals/appr-123/reject"
+        assert request.url.path == "/api/v1/approvals/0123456789abcdef/reject"
         assert request.method == "POST"
         return httpx.Response(
             200,
-            text='{"approval_id":"appr-123","tool_name":"create_email_draft","status":"rejected"}',
+            text='{"id":"0123456789abcdef","tool_name":"create_email_draft","status":"rejected"}',
             request=request,
             headers={"content-type": "application/json"},
         )
@@ -208,10 +208,10 @@ def test_reject_success() -> None:
     client = _make_client_with_handler(handler)
     service = ApprovalService(client)
 
-    result = service.reject("appr-123")
+    result = service.reject("0123456789abcdef")
 
     assert isinstance(result, ApprovalResult)
-    assert result.approval_id == "appr-123"
+    assert result.approval_id == "0123456789abcdef"
     assert result.status == "rejected"
 
 
@@ -229,7 +229,7 @@ def test_reject_403() -> None:
     service = ApprovalService(client)
 
     with pytest.raises(ApprovalError):
-        service.reject("appr-123")
+        service.reject("0123456789abcdef")
 
 
 # ---------------------------------------------------------------------------
@@ -241,11 +241,11 @@ def test_execute_success() -> None:
     """POST /api/v1/approvals/{id}/execute returns an ApprovalResult."""
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/api/v1/approvals/appr-123/execute"
+        assert request.url.path == "/api/v1/approvals/0123456789abcdef/execute"
         assert request.method == "POST"
         return httpx.Response(
             200,
-            text='{"approval_id":"appr-123","tool_name":"create_email_draft","status":"completed","execution_result":{"draft_id":"draft-123"}}',
+            text='{"id":"0123456789abcdef","tool_name":"create_email_draft","status":"completed","execution_result":{"draft_id":"draft-123"}}',
             request=request,
             headers={"content-type": "application/json"},
         )
@@ -253,10 +253,10 @@ def test_execute_success() -> None:
     client = _make_client_with_handler(handler)
     service = ApprovalService(client)
 
-    result = service.execute("appr-123")
+    result = service.execute("0123456789abcdef")
 
     assert isinstance(result, ApprovalResult)
-    assert result.approval_id == "appr-123"
+    assert result.approval_id == "0123456789abcdef"
     assert result.status == "completed"
     assert result.execution_result == {"draft_id": "draft-123"}
 
@@ -286,7 +286,7 @@ def test_approve_connection_failure() -> None:
     service = ApprovalService(client)
 
     with pytest.raises(ApprovalError):
-        service.approve("appr-123")
+        service.approve("0123456789abcdef")
 
 
 def test_reject_connection_failure() -> None:
@@ -296,7 +296,7 @@ def test_reject_connection_failure() -> None:
     service = ApprovalService(client)
 
     with pytest.raises(ApprovalError):
-        service.reject("appr-123")
+        service.reject("0123456789abcdef")
 
 
 def test_execute_connection_failure() -> None:
@@ -306,7 +306,7 @@ def test_execute_connection_failure() -> None:
     service = ApprovalService(client)
 
     with pytest.raises(ApprovalError):
-        service.execute("appr-123")
+        service.execute("0123456789abcdef")
 
 
 __all__ = []
