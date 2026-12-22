@@ -155,7 +155,7 @@ class ApprovalService:
                 continue
             requests.append(
                 ApprovalRequest(
-                    approval_id=item.get("approval_id", ""),
+                    approval_id=item.get("id", item.get("approval_id", "")),
                     tool_name=item.get("tool_name", ""),
                     arguments=item.get("arguments", {}),
                     status=item.get("status", ""),
@@ -214,7 +214,7 @@ class ApprovalService:
             raise ApprovalError("Invalid approval response from backend") from exc
 
         return ApprovalRequest(
-            approval_id=payload.get("approval_id", ""),
+            approval_id=payload.get("id", payload.get("approval_id", "")),
             tool_name=payload.get("tool_name", ""),
             arguments=payload.get("arguments", {}),
             status=payload.get("status", ""),
@@ -268,7 +268,7 @@ class ApprovalService:
             raise ApprovalError("Invalid approval response from backend") from exc
 
         return ApprovalResult(
-            approval_id=payload.get("approval_id", approval_id),
+            approval_id=payload.get("id", payload.get("approval_id", approval_id)),
             tool_name=payload.get("tool_name", ""),
             status=payload.get("status", ""),
             execution_result=payload.get("execution_result"),
@@ -317,7 +317,7 @@ class ApprovalService:
             raise ApprovalError("Invalid rejection response from backend") from exc
 
         return ApprovalResult(
-            approval_id=payload.get("approval_id", approval_id),
+            approval_id=payload.get("id", payload.get("approval_id", approval_id)),
             tool_name=payload.get("tool_name", ""),
             status=payload.get("status", ""),
             execution_result=payload.get("execution_result"),
@@ -366,7 +366,7 @@ class ApprovalService:
             raise ApprovalError("Invalid execution response from backend") from exc
 
         return ApprovalResult(
-            approval_id=payload.get("approval_id", approval_id),
+            approval_id=payload.get("id", payload.get("approval_id", approval_id)),
             tool_name=payload.get("tool_name", ""),
             status=payload.get("status", ""),
             execution_result=payload.get("execution_result"),
