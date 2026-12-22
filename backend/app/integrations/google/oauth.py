@@ -204,7 +204,7 @@ class GoogleOAuthService:
 
         # Validate granted scopes
         granted_scopes = token_data.get("scope", "")
-        granted_scope_set = {s.strip() for s in granted_scopes.split(",") if s.strip()}
+        granted_scope_set = {s.strip() for s in granted_scopes.split() if s.strip()}
         required_scopes = set(self.scopes)
         if not required_scopes.issubset(granted_scope_set):
             missing = required_scopes - granted_scope_set

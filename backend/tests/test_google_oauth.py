@@ -16,6 +16,7 @@ from app.integrations.google.exceptions import (
     GoogleOAuthTokenError,
     GoogleScopeError,
 )
+from app.integrations.google.models import GoogleConnectionStatus
 from app.integrations.google.oauth import GoogleOAuthService, OAuthStateStore
 from app.integrations.google.repository import GoogleConnectionRepository
 
@@ -167,7 +168,7 @@ class TestGoogleOAuthService:
             json={
                 "access_token": "ya29.a0AfH6SM...",
                 "refresh_token": "1//04e...",
-                "scope": "https://www.googleapis.com/auth/spreadsheets.readonly,https://www.googleapis.com/auth/gmail.readonly",
+                "scope": "https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/gmail.readonly",
                 "expires_in": 3600,
                 "token_type": "Bearer",
             },
@@ -254,6 +255,221 @@ class TestGoogleOAuthService:
         state = service._state_store.generate_state("user-0000000000000001")
 
         # Mock token exchange to return insufficient scopes
+        mock_response = httpx.Response(
+            200,
+            json={
+                "access_token": "ya29.a0AfH6SM...",
+                "scope": "https://www.googleapis.com/auth/spreadsheets.readonly",
+                "expires_in": 3600,
+            },
+        )
+
+        with (
+            patch.object(service._http_client, "post", new=AsyncMock(return_value=mock_response)),
+            patch.object(
+                service._http_client,
+                "get",
+                new=AsyncMock(
+                    return_value=httpx.Response(
+                        200,
+                        json={"id": "google-account-123", "email": "user@example.com"},
+                    )
+                ),
+            ),
+            pytest.raises(GoogleScopeError, match="not granted"),
+        ):
+            await service.handle_callback("auth-code-123", state)
+
+    @pytest.mark.asyncio
+    async def test_handle_callback_scope_all_granted(self, tmp_path: Any) -> None:
+        """All required scopes granted with space-delimited format succeeds."""
+        from cryptography.fernet import Fernet
+
+        from app.database import Database
+        from app.integrations.google.credentials import GoogleCredentialManager
+
+        settings = Settings(
+            database_path=str(tmp_path / "oauth.db"),
+            app_env="development",
+            google_oauth_client_id="test-client-id-1234567890abcdef",
+            google_oauth_client_secret="test-client-secret-1234567890abcdef",
+            google_oauth_redirect_uri="http://localhost:8000/callback",
+            google_credential_encryption_key=Fernet.generate_key().decode(),
+        )
+        manager = GoogleCredentialManager(settings)
+        database = Database(str(tmp_path / "oauth-repo.db"))
+        await database.initialize()
+        repository = GoogleConnectionRepository(database)
+        service = GoogleOAuthService(settings, manager, repository)
+
+        # Generate valid state
+        state = service._state_store.generate_state("user-0000000000000001")
+
+        # Mock token exchange to return all required scopes, space-delimited
+        mock_response = httpx.Response(
+            200,
+            json={
+                "access_token": "ya29.a0AfH6SM...",
+                "refresh_token": "1//04e...",
+                "scope": (
+                    "https://www.googleapis.com/auth/spreadsheets.readonly "
+                    "https://www.googleapis.com/auth/gmail.readonly "
+                    "https://www.googleapis.com/auth/gmail.compose "
+                    "https://www.googleapis.com/auth/calendar.readonly "
+                    "https://www.googleapis.com/auth/calendar.events"
+                ),
+                "expires_in": 3600,
+            },
+        )
+
+        with (
+            patch.object(service._http_client, "post", new=AsyncMock(return_value=mock_response)),
+            patch.object(
+                service._http_client,
+                "get",
+                new=AsyncMock(
+                    return_value=httpx.Response(
+                        200,
+                        json={"id": "google-account-123", "email": "user@example.com"},
+                    )
+                ),
+            ),
+        ):
+            connection = await service.handle_callback("auth-code-123", state)
+            assert connection is not None
+            assert connection.status == GoogleConnectionStatus.CONNECTED
+
+    @pytest.mark.asyncio
+    async def test_handle_callback_scope_empty(self, tmp_path: Any) -> None:
+        """Empty scope response fails closed."""
+        from cryptography.fernet import Fernet
+
+        from app.database import Database
+        from app.integrations.google.credentials import GoogleCredentialManager
+
+        settings = Settings(
+            database_path=str(tmp_path / "oauth.db"),
+            app_env="development",
+            google_oauth_client_id="test-client-id-1234567890abcdef",
+            google_oauth_client_secret="test-client-secret-1234567890abcdef",
+            google_oauth_redirect_uri="http://localhost:8000/callback",
+            google_credential_encryption_key=Fernet.generate_key().decode(),
+        )
+        manager = GoogleCredentialManager(settings)
+        database = Database(str(tmp_path / "oauth-repo.db"))
+        await database.initialize()
+        repository = GoogleConnectionRepository(database)
+        service = GoogleOAuthService(settings, manager, repository)
+
+        state = service._state_store.generate_state("user-0000000000000001")
+
+        mock_response = httpx.Response(
+            200,
+            json={
+                "access_token": "ya29.a0AfH6SM...",
+                "scope": "",
+                "expires_in": 3600,
+            },
+        )
+
+        with (
+            patch.object(service._http_client, "post", new=AsyncMock(return_value=mock_response)),
+            patch.object(
+                service._http_client,
+                "get",
+                new=AsyncMock(
+                    return_value=httpx.Response(
+                        200,
+                        json={"id": "google-account-123", "email": "user@example.com"},
+                    )
+                ),
+            ),
+            pytest.raises(GoogleScopeError, match="not granted"),
+        ):
+            await service.handle_callback("auth-code-123", state)
+
+    @pytest.mark.asyncio
+    async def test_handle_callback_scope_additional_granted(self, tmp_path: Any) -> None:
+        """Additional scopes granted beyond required succeeds."""
+        from cryptography.fernet import Fernet
+
+        from app.database import Database
+        from app.integrations.google.credentials import GoogleCredentialManager
+
+        settings = Settings(
+            database_path=str(tmp_path / "oauth.db"),
+            app_env="development",
+            google_oauth_client_id="test-client-id-1234567890abcdef",
+            google_oauth_client_secret="test-client-secret-1234567890abcdef",
+            google_oauth_redirect_uri="http://localhost:8000/callback",
+            google_credential_encryption_key=Fernet.generate_key().decode(),
+        )
+        manager = GoogleCredentialManager(settings)
+        database = Database(str(tmp_path / "oauth-repo.db"))
+        await database.initialize()
+        repository = GoogleConnectionRepository(database)
+        service = GoogleOAuthService(settings, manager, repository)
+
+        state = service._state_store.generate_state("user-0000000000000001")
+
+        mock_response = httpx.Response(
+            200,
+            json={
+                "access_token": "ya29.a0AfH6SM...",
+                "refresh_token": "1//04e...",
+                "scope": (
+                    "https://www.googleapis.com/auth/spreadsheets.readonly "
+                    "https://www.googleapis.com/auth/gmail.readonly "
+                    "https://www.googleapis.com/auth/gmail.compose "
+                    "https://www.googleapis.com/auth/calendar.readonly "
+                    "https://www.googleapis.com/auth/calendar.events "
+                    "https://www.googleapis.com/auth/drive.readonly"
+                ),
+                "expires_in": 3600,
+            },
+        )
+
+        with (
+            patch.object(service._http_client, "post", new=AsyncMock(return_value=mock_response)),
+            patch.object(
+                service._http_client,
+                "get",
+                new=AsyncMock(
+                    return_value=httpx.Response(
+                        200,
+                        json={"id": "google-account-123", "email": "user@example.com"},
+                    )
+                ),
+            ),
+        ):
+            connection = await service.handle_callback("auth-code-123", state)
+            assert connection is not None
+            assert connection.status == GoogleConnectionStatus.CONNECTED
+
+    @pytest.mark.asyncio
+    async def test_handle_callback_scope_partial_grant_space_delimited(self, tmp_path: Any) -> None:
+        """Partial grant with space-delimited scopes fails closed."""
+        from cryptography.fernet import Fernet
+
+        from app.database import Database
+        from app.integrations.google.credentials import GoogleCredentialManager
+
+        settings = Settings(
+            database_path=str(tmp_path / "oauth.db"),
+            app_env="development",
+            google_oauth_client_id="test-client-id-1234567890abcdef",
+            google_oauth_client_secret="test-client-secret-1234567890abcdef",
+            google_oauth_redirect_uri="http://localhost:8000/callback",
+            google_credential_encryption_key=Fernet.generate_key().decode(),
+        )
+        manager = GoogleCredentialManager(settings)
+        database = Database(str(tmp_path / "oauth-repo.db"))
+        await database.initialize()
+        repository = GoogleConnectionRepository(database)
+        service = GoogleOAuthService(settings, manager, repository)
+
+        state = service._state_store.generate_state("user-0000000000000001")
+
         mock_response = httpx.Response(
             200,
             json={
