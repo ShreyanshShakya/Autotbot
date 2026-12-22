@@ -205,3 +205,20 @@ def test_approved_action_remains_executable_after_pending_list_refresh() -> None
     assert get_approval_action_results()[approval_id]["status"] == "completed"
     assert ("button", "Execute approved action") in fake_st.rendered
 
+def test_chat_submission_state_retains_and_clears_retry_key() -> None:
+    """A pending logical submission keeps its key until explicitly resolved."""
+    from state import (
+        clear_chat_submission,
+        get_chat_submission,
+        set_chat_submission,
+    )
+
+    st.session_state.clear()
+    initialize_session_state()
+
+    set_chat_submission("Create a draft", "stable-key")
+    assert get_chat_submission() == ("Create a draft", "stable-key")
+
+    clear_chat_submission()
+    assert get_chat_submission() == (None, None)
+
