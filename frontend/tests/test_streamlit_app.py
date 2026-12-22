@@ -15,8 +15,9 @@ from state import get_messages, initialize_session_state, set_conversation_id
 class _FakeStreamlit:
     """Minimal Streamlit surface needed by the approval panel renderer."""
 
-    def __init__(self) -> None:
+    def __init__(self, clicked_button: str | None = None) -> None:
         self.rendered: list[tuple[str, Any]] = []
+        self.clicked_button = clicked_button
 
     def __getattr__(self, name: str) -> Any:
         if name in {"container", "expander", "chat_message"}:
@@ -24,7 +25,12 @@ class _FakeStreamlit:
         if name == "columns":
             return lambda count: [nullcontext() for _ in range(count)]
         if name == "button":
-            return lambda *args, **kwargs: False
+            def button(*args: Any, **kwargs: Any) -> bool:
+                label = args[0] if args else ""
+                self.rendered.append(("button", label))
+                return label == self.clicked_button
+
+            return button
 
         def record(*args: Any, **kwargs: Any) -> None:
             self.rendered.append((name, args[0] if args else None))
@@ -155,4 +161,47 @@ def test_chat_interface_rehydrates_persisted_history() -> None:
         name == "write" and value == "Persisted question"
         for name, value in fake_st.rendered
     )
+
+def test_approved_action_remains_executable_after_pending_list_refresh() -> None:
+    """The approved action panel offers execution after pending list removal."""
+    from state import get_approval_action_results, set_approval_action_result
+
+    st.session_state.clear()
+    initialize_session_state()
+    approval_id = "0123456789abcdef"
+    set_approval_action_result(
+        approval_id, {"action": "approve", "status": "approved"}
+    )
+
+    class _ApprovalService:
+        def get_by_id(
+            self, requested_id: str, bearer_token: str | None = None
+        ) -> Any:
+            assert requested_id == approval_id
+            return SimpleNamespace(status="approved")
+
+        def execute(
+            self, requested_id: str, bearer_token: str | None = None
+        ) -> Any:
+            assert requested_id == approval_id
+            return SimpleNamespace(
+                status="completed",
+                execution_result={"draft_id": "draft-1"},
+                execution_error=None,
+                reconciliation_notes=None,
+                executed_at="2026-12-22T10:00:00",
+            )
+
+    fake_st = _FakeStreamlit(clicked_button="Execute approved action")
+    original_st = streamlit_app.st
+    streamlit_app.st = fake_st  # type: ignore[assignment]
+    try:
+        streamlit_app._render_approval_action_results(
+            _ApprovalService()  # type: ignore[arg-type]
+        )
+    finally:
+        streamlit_app.st = original_st
+
+    assert get_approval_action_results()[approval_id]["status"] == "completed"
+    assert ("button", "Execute approved action") in fake_st.rendered
 
