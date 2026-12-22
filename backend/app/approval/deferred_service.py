@@ -182,11 +182,9 @@ class DeferredExecutionService:
                 return False, f"Approval {approval.id} is {approval.status.value}"
             if approval.status != ApprovalStatus.APPROVED:
                 return False, f"Approval {approval.id} is not approved"
-            # APPROVED status implies execution_status == PENDING (not yet executed).
-            # COMPLETED status implies execution_status == COMPLETED (execution done).
-            # We need execution completed, so status must be COMPLETED.
-            if approval.status != ApprovalStatus.COMPLETED:
-                return False, f"Approval {approval.id} execution is not completed"
+            # Status is APPROVED here (checked above), so it cannot be COMPLETED.
+            # Execution cannot be completed if the approval is only approved.
+            return False, f"Approval {approval.id} execution is not completed"
 
         # Revalidate tool against the current registry.
         try:

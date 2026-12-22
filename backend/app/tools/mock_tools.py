@@ -180,7 +180,7 @@ class CalculatorTool(BaseTool):
                 # Prevent negative exponents that could cause division by zero
                 if right < 0 and left == 0:
                     raise ValueError("Zero cannot be raised to a negative power")
-            return self._BINARY_OPS[op_type](left, right)  # type: ignore[return-value]
+            return self._BINARY_OPS[op_type](left, right)
 
         if isinstance(node, ast.UnaryOp):
             # Unary operations
@@ -188,7 +188,7 @@ class CalculatorTool(BaseTool):
             op_type = type(node.op)
             if op_type not in self._UNARY_OPS:
                 raise ValueError(f"Unsupported unary operator: {op_type.__name__}")
-            return self._UNARY_OPS[op_type](operand)  # type: ignore[return-value]
+            return self._UNARY_OPS[op_type](operand)
 
         if isinstance(node, ast.Call):
             # Function calls
@@ -232,8 +232,8 @@ class CalculatorTool(BaseTool):
 
             try:
                 if func_name == "round" and len(args) == 2:
-                    return func(*rounded_args)  # type: ignore[return-value]
-                return func(*args)  # type: ignore[return-value]
+                    return func(*rounded_args)
+                return func(*args)
             except Exception as e:
                 raise ValueError(f"Function {func_name} evaluation failed: {e}") from e
 

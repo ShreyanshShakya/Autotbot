@@ -172,7 +172,7 @@ def validate_tool_arguments(
             f"Validated arguments for tool '{tool_name}' are not JSON-serializable",
             {"tool_name": tool_name},
         ) from exc
-    return cast(dict[str, Any], validated)
+    return validated
 
 
 def revalidate_persisted_arguments(
@@ -211,7 +211,7 @@ def revalidate_persisted_arguments(
             "Stored arguments could not be revalidated safely",
             {"tool_name": approval.tool_name, "approval_id": approval.id},
         ) from exc
-    return cast(dict[str, Any], validated)
+    return validated
 
 
 class ApprovalService:

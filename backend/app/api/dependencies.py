@@ -84,7 +84,7 @@ def get_tool_registry(request: Request) -> ToolRegistry:
         RuntimeError: If the application lifespan has not initialized services.
     """
     registry = getattr(request.app.state, "tool_registry", None)
-    if registry is None:
+    if not isinstance(registry, ToolRegistry):
         raise RuntimeError("Tool registry is not initialized")
     return registry
 
