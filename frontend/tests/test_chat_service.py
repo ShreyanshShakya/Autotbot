@@ -76,7 +76,9 @@ def test_chat_submission_success() -> None:
     assert result.message == "Hello!"
     assert result.status == "completed"
     assert result.iterations == 1
-    assert result.pending_actions == [{"approval_id": "0123456789abcdef", "tool_name": "create_email_draft"}]
+    assert result.pending_actions == [
+        {"approval_id": "0123456789abcdef", "tool_name": "create_email_draft"}
+    ]
 
 
 def test_chat_submission_new_conversation() -> None:
