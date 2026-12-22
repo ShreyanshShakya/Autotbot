@@ -358,7 +358,35 @@ class ApprovalService:
                 "Authentication failed: invalid or expired token"
             ) from exc
         except APIClientError as exc:
-            raise ApprovalError(f"Execution request failed: {exc}") from exc
+            # A 409/500 or transport failure can occur after the coordinator
+            # has persisted an execution outcome. Reconcile from the
+            # owner-scoped read endpoint before presenting a generic failure.
+            try:
+                current = self.get_by_id(approval_id, bearer_token=bearer_token)
+            except ApprovalServiceError:
+                current = None
+
+            if current is not None and current.status in {
+                "completed",
+                "failed",
+                "requires_reconciliation",
+                "executing",
+            }:
+                return ApprovalResult(
+                    approval_id=current.approval_id,
+                    tool_name=current.tool_name,
+                    status=current.status,
+                    execution_result=current.execution_result,
+                    execution_error=current.execution_error,
+                    executed_at=current.executed_at,
+                    reconciliation_notes=current.reconciliation_notes,
+                )
+
+            raise ApprovalError(
+                "Execution outcome is not confirmed by the backend. "
+                "Do not retry automatically; refresh the approval state before "
+                "deciding whether another execution attempt is safe."
+            ) from exc
 
         try:
             payload = response.json()
