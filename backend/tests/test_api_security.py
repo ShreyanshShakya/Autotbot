@@ -230,6 +230,8 @@ class TestOpenAPIContract:
             "/api/v1/approvals/{approval_id}/approve",
             "/api/v1/approvals/{approval_id}/reject",
             "/api/v1/approvals/{approval_id}/execute",
+            "/api/v1/integrations/google/auth",
+            "/api/v1/integrations/google/callback",
         }
 
         create_operation = paths["/api/v1/approvals"]["post"]

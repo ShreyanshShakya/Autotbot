@@ -63,15 +63,14 @@ def get_agent_orchestrator(
     request: Request,
     approval_service: ApprovalService = Depends(get_approval_service),  # noqa: B008
 ) -> AgentOrchestrator:
-    """Return an agent orchestrator wired to the shared approval service.
-
-    Creates a per-request orchestrator instance. The orchestrator is stateless
-    except for its injected dependencies, so per-request instances are safe.
-    """
-    registry = getattr(request.app.state, "tool_registry", None)
+    """Return an agent orchestrator wired to the shared approval service."""
+    shared_registry = getattr(request.app.state, "tool_registry", None)
+    if shared_registry is None:
+        raise RuntimeError("Tool registry is not initialized")
     settings = getattr(request.app.state, "settings", None)
+
     return AgentOrchestrator(
-        registry=registry,
+        registry=shared_registry,
         settings=settings,
         approval_service=approval_service,
     )

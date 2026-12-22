@@ -11,12 +11,20 @@ from app.api.errors import register_exception_handlers
 from app.api.routes.approvals import router as approvals_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
+from app.api.routes.google import router as google_router
 from app.api.routes.health import router as health_router
 from app.approval.deferred_service import DeferredExecutionService
 from app.approval.execution import ExecutionCoordinator
 from app.approval.service import ApprovalService
 from app.core.config import Settings, get_settings, validate_critical_config
 from app.database import Database
+from app.integrations.google.credentials import (
+    CredentialEncryptionKeyError,
+    GoogleCredentialManager,
+)
+from app.integrations.google.oauth import GoogleOAuthService
+from app.integrations.google.repository import GoogleConnectionRepository
+from app.integrations.google.token_manager import TokenManager
 from app.repositories.approval_repository import ApprovalRepository
 from app.repositories.audit_repository import AuditRepository
 from app.repositories.conversation_repository import ConversationRepository
@@ -90,6 +98,29 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             registry,
         )
 
+        # Initialize Google Workspace integration services
+        credential_manager = None
+        connection_repository = None
+        oauth_service = None
+        token_manager = None
+
+        # Google services require encryption key configuration
+        if settings.google_encryption_key_configured:
+            try:
+                credential_manager = GoogleCredentialManager(settings)
+                connection_repository = GoogleConnectionRepository(database)
+                oauth_service = GoogleOAuthService(
+                    settings, credential_manager, connection_repository
+                )
+                token_manager = TokenManager(settings, credential_manager, connection_repository)
+            except CredentialEncryptionKeyError:
+                pass  # Skip Google services if encryption key is invalid
+
+        app.state.credential_manager = credential_manager
+        app.state.connection_repository = connection_repository
+        app.state.oauth_service = oauth_service
+        app.state.token_manager = token_manager
+
         yield
     finally:
         await database.close()
@@ -133,6 +164,7 @@ def create_app(
     app.include_router(auth_router, prefix="/api/v1")
     app.include_router(chat_router, prefix="/api/v1")
     app.include_router(approvals_router, prefix="/api/v1")
+    app.include_router(google_router, prefix="/api/v1")
 
     return app
 
