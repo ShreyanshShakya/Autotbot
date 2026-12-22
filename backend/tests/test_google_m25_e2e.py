@@ -7,8 +7,10 @@ integration services with mocked Google API responses.
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -21,10 +23,8 @@ from app.auth.dependency import get_current_user
 from app.auth.models import User
 from app.core.config import Settings
 from app.database import Database
-from app.integrations.google.credentials import GoogleCredentialManager
 from app.integrations.google.models import GoogleConnection, GoogleConnectionStatus
 from app.integrations.google.repository import GoogleConnectionRepository
-from app.integrations.google.token_manager import TokenManager
 from app.main import create_app
 from app.tools.base import (
     BaseTool,
@@ -149,7 +149,7 @@ class _SheetsReadTool(BaseTool):
 
 
 def _make_google_settings(
-    tmp_path,
+    tmp_path: Path,
     *,
     encryption_key: str | None = None,
 ) -> Settings:
@@ -186,11 +186,11 @@ def _make_connection(
 
 @asynccontextmanager
 async def _make_e2e_app(
-    tmp_path,
+    tmp_path: Path,
     *tools: BaseTool,
     llm_responses: list[Any] | None = None,
     google_connection: GoogleConnection | None = None,
-):
+) -> AsyncGenerator[tuple[Any, Any], None]:
     """Create a FastAPI app with isolated DB, registry, mock LLM, and Google connection."""
     from app.integrations.google.repository import GoogleConnectionRepository
 
@@ -215,7 +215,7 @@ async def _make_e2e_app(
     if llm_responses is not None:
         response_queue = list(llm_responses) + response_queue
 
-    async def _mock_chat_completion(*args, **kwargs):
+    async def _mock_chat_completion(*args: Any, **kwargs: Any) -> LLMResponse:
         return (
             response_queue.pop(0)
             if response_queue
@@ -227,11 +227,9 @@ async def _make_e2e_app(
     mock_is_configured.start()
 
     # Set up Google connection
-    credential_manager = GoogleCredentialManager(settings)
     database = Database(str(tmp_path / "e2e-connection.db"))
     await database.initialize()
     repo = GoogleConnectionRepository(database)
-    token_manager = TokenManager(settings, credential_manager, repo)
     if google_connection is not None:
         await repo.create(google_connection)
 
@@ -288,7 +286,7 @@ class TestSheetsE2E:
     """End-to-end Google Sheets workflow tests."""
 
     @pytest.mark.asyncio
-    async def test_read_spreadsheet_via_agent(self, tmp_path) -> None:
+    async def test_read_spreadsheet_via_agent(self, tmp_path: Path) -> None:
         """User reads spreadsheet data through the agent orchestration flow."""
         sheets_tool = _SheetsReadTool(
             result=ToolResult(
@@ -334,7 +332,7 @@ class TestSheetsE2E:
             assert sheets_tool.invocations[0]["spreadsheet_id"] == "sheet-abc"
 
     @pytest.mark.asyncio
-    async def test_spreadsheet_data_survives_restart(self, tmp_path) -> None:
+    async def test_spreadsheet_data_survives_restart(self, tmp_path: Path) -> None:
         """Conversation and deferred state survive application restart."""
         sheets_tool = _SheetsReadTool(
             result=ToolResult(success=True, data={"values": [["X", "1"]]})
@@ -421,7 +419,7 @@ class TestGmailE2E:
     """End-to-end Gmail workflow tests."""
 
     @pytest.mark.asyncio
-    async def test_search_and_retrieve_email(self, tmp_path) -> None:
+    async def test_search_and_retrieve_email(self, tmp_path: Path) -> None:
         """User searches for and retrieves an email through the agent."""
         search_tool = _RecordingTool(
             name="search_emails",
@@ -510,7 +508,7 @@ class TestGmailE2E:
             assert len(get_tool.invocations) == 1
 
     @pytest.mark.asyncio
-    async def test_draft_creation_requires_approval(self, tmp_path) -> None:
+    async def test_draft_creation_requires_approval(self, tmp_path: Path) -> None:
         """Draft creation creates an approval request but does not execute until approved."""
         draft_tool = _RecordingTool(
             name="create_email_draft",
@@ -531,7 +529,10 @@ class TestGmailE2E:
                         "type": "function",
                         "function": {
                             "name": "create_email_draft",
-                            "arguments": '{"to": "client@example.com", "subject": "Hello", "body": "Thanks for your business"}',
+                            "arguments": (
+                                '{"to": "client@example.com", "subject": "Hello", "body": '
+                                '"Thanks for your business"}'
+                            ),
                         },
                     }
                 ],
@@ -558,10 +559,8 @@ class TestGmailE2E:
             assert len(body["pending_approvals"]) == 1
             assert len(draft_tool.invocations) == 0
 
-            approval_id = body["pending_approvals"][0]["approval_id"]
-
     @pytest.mark.asyncio
-    async def test_rejected_draft_is_not_created(self, tmp_path) -> None:
+    async def test_rejected_draft_is_not_created(self, tmp_path: Path) -> None:
         """Rejecting an approval prevents draft creation."""
         draft_tool = _RecordingTool(
             name="create_email_draft",
@@ -579,7 +578,9 @@ class TestGmailE2E:
                         "type": "function",
                         "function": {
                             "name": "create_email_draft",
-                            "arguments": '{"to": "client@example.com", "subject": "Hello", "body": "Thanks"}',
+                            "arguments": (
+                                '{"to": "client@example.com", "subject": "Hello", "body": "Thanks"}'
+                            ),
                         },
                     }
                 ],
@@ -617,7 +618,7 @@ class TestGmailE2E:
             assert len(draft_tool.invocations) == 0
 
     @pytest.mark.asyncio
-    async def test_approved_draft_is_created_once(self, tmp_path) -> None:
+    async def test_approved_draft_is_created_once(self, tmp_path: Path) -> None:
         """Approving a draft creates it exactly once."""
         draft_tool = _RecordingTool(
             name="create_email_draft",
@@ -638,7 +639,9 @@ class TestGmailE2E:
                         "type": "function",
                         "function": {
                             "name": "create_email_draft",
-                            "arguments": '{"to": "client@example.com", "subject": "Hello", "body": "Thanks"}',
+                            "arguments": (
+                                '{"to": "client@example.com", "subject": "Hello", "body": "Thanks"}'
+                            ),
                         },
                     }
                 ],
@@ -691,7 +694,7 @@ class TestCalendarE2E:
     """End-to-end Google Calendar workflow tests."""
 
     @pytest.mark.asyncio
-    async def test_list_calendar_events(self, tmp_path) -> None:
+    async def test_list_calendar_events(self, tmp_path: Path) -> None:
         """User retrieves calendar events through the agent."""
         list_tool = _RecordingTool(
             name="list_calendar_events",
@@ -722,7 +725,10 @@ class TestCalendarE2E:
                         "type": "function",
                         "function": {
                             "name": "list_calendar_events",
-                            "arguments": '{"calendar_id": "primary", "time_min": "2024-01-15T00:00:00Z", "time_max": "2024-01-16T00:00:00Z"}',
+                            "arguments": (
+                                '{"calendar_id": "primary", "time_min": "2024-01-15T00:00:00Z", '
+                                '"time_max": "2024-01-16T00:00:00Z"}'
+                            ),
                         },
                     }
                 ],
@@ -749,7 +755,7 @@ class TestCalendarE2E:
             assert len(list_tool.invocations) == 1
 
     @pytest.mark.asyncio
-    async def test_create_calendar_event_requires_approval(self, tmp_path) -> None:
+    async def test_create_calendar_event_requires_approval(self, tmp_path: Path) -> None:
         """Calendar event creation creates an approval request first."""
         create_tool = _RecordingTool(
             name="create_calendar_event",
@@ -773,7 +779,11 @@ class TestCalendarE2E:
                         "type": "function",
                         "function": {
                             "name": "create_calendar_event",
-                            "arguments": '{"summary": "Lunch with client", "start_time": "2024-01-20T12:00:00Z", "end_time": "2024-01-20T13:00:00Z"}',
+                            "arguments": (
+                                '{"summary": "Lunch with client", "start_time": "2024-01-20T'
+                                '12:00:00Z", '
+                                '"end_time": "2024-01-20T13:00:00Z"}'
+                            ),
                         },
                     }
                 ],
@@ -827,7 +837,9 @@ class TestSecurityE2E:
     """Security tests through the full API stack."""
 
     @pytest.mark.asyncio
-    async def test_cross_user_cannot_use_another_users_google_connection(self, tmp_path) -> None:
+    async def test_cross_user_cannot_use_another_users_google_connection(
+        self, tmp_path: Path
+    ) -> None:
         """User B cannot execute operations using User A's Google credentials."""
         from app.database import Database
         from app.repositories.conversation_repository import ConversationRepository
@@ -856,7 +868,7 @@ class TestSecurityE2E:
             assert resp.status_code == 404
 
     @pytest.mark.asyncio
-    async def test_unauthorized_approval_execution_blocked(self, tmp_path) -> None:
+    async def test_unauthorized_approval_execution_blocked(self, tmp_path: Path) -> None:
         """User B cannot execute User A's approval."""
         from app.approval.execution import ExecutionCoordinator
         from app.approval.models import ApprovalStatus
@@ -903,7 +915,7 @@ class TestSecurityE2E:
         assert len(recording_tool.invocations) == 0
 
     @pytest.mark.asyncio
-    async def test_expired_credentials_cannot_execute(self, tmp_path) -> None:
+    async def test_expired_credentials_cannot_execute(self, tmp_path: Path) -> None:
         """Expired credentials fail closed."""
         from app.approval.execution import ExecutionCoordinator
         from app.approval.models import ApprovalStatus
@@ -924,7 +936,7 @@ class TestSecurityE2E:
 
         db = Database(str(tmp_path / "expired-creds.db"))
 
-        async def setup():
+        async def setup() -> tuple[Any, str]:
             await db.initialize()
             approval_repo = ApprovalRepository(db)
             exec_repo = ExecutionRepository(db)
@@ -965,7 +977,7 @@ class TestAmbiguousOutcomeRecovery:
     """Ambiguous external write outcomes must not be automatically retried."""
 
     @pytest.mark.asyncio
-    async def test_ambiguous_write_enters_reconciliation(self, tmp_path) -> None:
+    async def test_ambiguous_write_enters_reconciliation(self, tmp_path: Path) -> None:
         """A write with uncertain outcome enters requires_reconciliation and is not retried."""
         from app.approval.execution import ExecutionCoordinator
         from app.approval.service import ApprovalService
@@ -1020,19 +1032,11 @@ class TestAmbiguousOutcomeRecovery:
 
         # Approval is in reconciliation state
         fetched = await approval_repo.get_by_id(created.id, owner_id=connection.user_id)
+        assert fetched is not None
         assert fetched.status == ApprovalStatus.REQUIRES_RECONCILIATION
 
 
 __all__ = [
-    "TestCrossUserIsolation",
-    "TestConcurrentRefresh",
-    "TestConcurrentExecution",
-    "TestIdempotencyConcurrency",
-    "TestExpiredRevokedInsufficientCredentials",
-    "TestOAuthStateSecurity",
-    "TestSensitiveDataLeakage",
-    "TestApprovalLifecycleSecurity",
-    "TestRestartRecovery",
     "TestAmbiguousOutcomeRecovery",
     "TestSheetsE2E",
     "TestGmailE2E",

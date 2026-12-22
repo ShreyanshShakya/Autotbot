@@ -20,7 +20,9 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -112,7 +114,7 @@ class _RecordingTool(BaseTool):
 
 
 def _make_settings(
-    tmp_path,
+    tmp_path: Path,
     *,
     encryption_key: str | None = None,
 ) -> Settings:
@@ -147,19 +149,19 @@ def _make_connection(
 
 
 @pytest.fixture
-async def repo(tmp_path) -> GoogleConnectionRepository:
+async def repo(tmp_path: Path) -> AsyncGenerator[GoogleConnectionRepository, None]:
     database = Database(str(tmp_path / "google-security.db"))
     await database.initialize()
     yield GoogleConnectionRepository(database)
 
 
 @pytest.fixture
-def settings(tmp_path) -> Settings:
+def settings(tmp_path: Path) -> Settings:
     return _make_settings(tmp_path)
 
 
 @pytest.fixture
-def credential_manager(settings: Settings) -> GoogleCredentialManager:
+def credential_manager(settings: Settings) -> Generator[GoogleCredentialManager, None, None]:
     yield GoogleCredentialManager(settings)
 
 
@@ -168,7 +170,7 @@ def token_manager(
     settings: Settings,
     credential_manager: GoogleCredentialManager,
     repo: GoogleConnectionRepository,
-) -> TokenManager:
+) -> Generator[TokenManager, None, None]:
     yield TokenManager(settings, credential_manager, repo)
 
 
@@ -340,11 +342,13 @@ class TestConcurrentRefresh:
             json={"error": "invalid_grant", "error_description": "Token revoked"},
         )
 
-        with patch.object(
-            token_manager._http_client, "post", new=AsyncMock(return_value=mock_response)
+        with (
+            patch.object(
+                token_manager._http_client, "post", new=AsyncMock(return_value=mock_response)
+            ),
+            pytest.raises(GoogleConnectionRevokedError),
         ):
-            with pytest.raises(GoogleConnectionRevokedError):
-                await token_manager.get_valid_credentials(connection.user_id)
+            await token_manager.get_valid_credentials(connection.user_id)
 
         fetched = await repo.get_by_id(connection.id, user_id=connection.user_id)
         assert fetched is not None
@@ -364,7 +368,7 @@ class TestConcurrentExecution:
         self,
         token_manager: TokenManager,
         repo: GoogleConnectionRepository,
-        tmp_path,
+        tmp_path: Path,
     ) -> None:
         from app.approval.execution import ExecutionCoordinator
         from app.approval.service import ApprovalService
@@ -453,7 +457,7 @@ class TestIdempotencyConcurrency:
         assert len(completed) == 1
 
     @pytest.mark.asyncio
-    async def test_same_key_different_payload_rejected(self, tmp_path) -> None:
+    async def test_same_key_different_payload_rejected(self, tmp_path: Path) -> None:
         from app.database import Database
         from app.repositories.idempotency_repository import (
             IdempotencyRepository,
@@ -554,9 +558,9 @@ class TestExpiredRevokedInsufficientCredentials:
                     )
                 ),
             ),
+            pytest.raises(GoogleScopeError, match="not granted"),
         ):
-            with pytest.raises(GoogleScopeError, match="not granted"):
-                await service.handle_callback("auth-code-123", state)
+            await service.handle_callback("auth-code-123", state)
 
 
 # ---------------------------------------------------------------------------
@@ -628,7 +632,7 @@ class TestSensitiveDataLeakage:
         assert "token123" not in result
 
     def test_audit_events_do_not_contain_credentials(self) -> None:
-        from app.repositories.audit_repository import AuditEvent
+        from app.approval.models import AuditEvent
 
         event = AuditEvent(
             approval_request_id="approval-001",
@@ -653,7 +657,7 @@ class TestApprovalLifecycleSecurity:
         self,
         token_manager: TokenManager,
         repo: GoogleConnectionRepository,
-        tmp_path,
+        tmp_path: Path,
     ) -> None:
         from app.approval.execution import ExecutionCoordinator
         from app.core.exceptions import InvalidStateTransitionError
@@ -694,7 +698,7 @@ class TestApprovalLifecycleSecurity:
         self,
         token_manager: TokenManager,
         repo: GoogleConnectionRepository,
-        tmp_path,
+        tmp_path: Path,
     ) -> None:
         from app.approval.execution import ExecutionCoordinator
         from app.core.exceptions import ApprovalExpiredError
@@ -749,7 +753,7 @@ class TestAmbiguousOutcomeRecovery:
         self,
         token_manager: TokenManager,
         repo: GoogleConnectionRepository,
-        tmp_path,
+        tmp_path: Path,
     ) -> None:
         from app.approval.execution import ExecutionCoordinator
         from app.approval.service import ApprovalService
@@ -798,6 +802,7 @@ class TestAmbiguousOutcomeRecovery:
         assert len(recording_tool.invocations) == 1
 
         fetched = await approval_repo.get_by_id(created.id, owner_id=connection.user_id)
+        assert fetched is not None
         assert fetched.status == ApprovalStatus.REQUIRES_RECONCILIATION
 
 
@@ -810,6 +815,5 @@ __all__ = [
     "TestOAuthStateSecurity",
     "TestSensitiveDataLeakage",
     "TestApprovalLifecycleSecurity",
-    "TestRestartRecovery",
     "TestAmbiguousOutcomeRecovery",
 ]
