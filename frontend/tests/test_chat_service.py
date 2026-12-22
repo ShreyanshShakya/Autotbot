@@ -134,6 +134,26 @@ def test_chat_idempotency_key_header_sent() -> None:
     assert len(idempotency_header) == 36  # UUID4 length
 
 
+def test_chat_service_uses_caller_supplied_idempotency_key() -> None:
+    """The UI can reuse one key when retrying an ambiguous submission."""
+    captured: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request.headers.get("Idempotency-Key", ""))
+        return httpx.Response(
+            200,
+            text='{"conversation_id":"conv-123","message":"OK","status":"completed"}',
+            request=request,
+            headers={"content-type": "application/json"},
+        )
+
+    service = ChatService(_make_client_with_handler(handler))
+    service.submit_message("Retry me", idempotency_key="stable-logical-key")
+    service.submit_message("Retry me", idempotency_key="stable-logical-key")
+
+    assert captured == ["stable-logical-key", "stable-logical-key"]
+
+
 def test_chat_idempotency_key_different_for_different_messages() -> None:
     """Different messages generate different idempotency keys."""
 
