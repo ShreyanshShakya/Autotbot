@@ -1,4 +1,4 @@
-# Autobot Frontend — Streamlit (M3.1)
+# Autobot Frontend — Streamlit (M3.3)
 
 This directory contains the Streamlit frontend foundation for the
 [Autobot](..) Secure AI Workspace Agent.
@@ -135,22 +135,22 @@ To verify end-to-end connectivity:
 
 ## Scope
 
-This milestone (M3.1) covers infrastructure and connectivity only:
+The current frontend milestone (M3.3) includes:
 
-- ✅ Streamlit application shell
-- ✅ Centralized configuration
-- ✅ Reusable API client with error normalization
-- ✅ Session-state foundation (isolated per session)
-- ✅ System status page with backend health check
-- ✅ Frontend tests
+- ✅ Streamlit application shell and backend connectivity
+- ✅ Development login UI and backend-validated JWT session handling
+- ✅ Chat submission and persisted conversation-history retrieval
+- ✅ Retry-stable idempotency keys for a pending logical chat submission
+- ✅ Pending approval review, approve/reject actions, and approved-action execution
+- ✅ Execution outcome and reconciliation-state display
+- ✅ Frontend service and UI regression tests
 
-Out of scope for M3.1:
+Not yet delivered in this frontend:
 
-- ❌ Authentication / login UI
-- ❌ Chat workspace
-- ❌ Approval dashboard
-- ❌ Google Workspace UI
-- ❌ Database access from frontend
-- ❌ Production login or user registration
+- ⏳ Google Workspace connection UI and browser OAuth callback handoff
+- ❌ Database access from frontend (intentionally prohibited)
+- ❌ Production login or user registration (development login only)
 
-These belong to subsequent milestones (M3.2+).
+The backend Google OAuth routes and Workspace tools are separate from a complete
+browser-facing connection experience. The UI remains pending until the OAuth
+callback/return flow is defined and verified end to end.
