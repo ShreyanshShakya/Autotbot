@@ -724,6 +724,7 @@ class TestTokenValidation:
                 extra_claims={"iat": 0},
             )
 
+
 class TestCrossUserAccess:
     """Cross-user access to persisted resources must be blocked at the API boundary."""
 
