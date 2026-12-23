@@ -1,21 +1,15 @@
-"""Autobot Streamlit frontend — main entry point.
+"""Autobot Streamlit frontend — authenticated chat and approval workspace.
 
-M3.2 adds authentication and user session lifecycle:
-
-- Login page (development mode only) via POST /api/v1/auth/token
-- Current-user verification via GET /api/v1/auth/me
-- Session persistence across Streamlit reruns via session state
-- Automatic session invalidation on HTTP 401 responses
-- Logout via state.clear_session()
-- User profile display in the sidebar
-
-Authentication, chat, approvals, and Google Workspace UI beyond the
-login/verification surface are intentionally not implemented in this
-milestone.
+The frontend communicates with the FastAPI backend through HTTP services.
+The backend remains authoritative for authentication, conversation history,
+approval ownership, lifecycle transitions, and execution outcomes. Google
+Workspace OAuth backend routes exist, but browser-facing connection UX is
+not yet implemented in this frontend.
 """
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timezone
 
 import streamlit as st
@@ -31,24 +25,31 @@ from services.auth_service import AuthService, LoginError, TokenVerificationErro
 from services.chat_service import ChatService, ChatServiceError
 from state import (
     append_message,
+    clear_chat_submission,
     clear_session,
     get_access_token,
+    get_approval_action_results,
+    get_chat_submission,
     get_conversation_id,
     get_current_user,
+    get_history_loaded_conversation_id,
     get_messages,
-    get_approval_action_results,
     get_token_expires_at,
     initialize_session_state,
     is_authenticated,
     is_token_expired,
+    replace_messages,
     set_access_token,
+    set_approval_action_result,
+    set_chat_submission,
     set_conversation_id,
     set_current_user,
+    set_history_loaded_conversation_id,
     set_pending_approvals,
-    set_approval_action_result,
     set_token_expires_at,
     set_token_received_at,
 )
+
 from utils.config import AppConfig
 
 PAGE_TITLE = "Autobot"
@@ -255,6 +256,39 @@ def _render_chat_interface(chat_service: ChatService) -> None:
     """
     st.subheader("Chat")
 
+    # Rehydrate an empty local transcript from the backend's persisted
+    # conversation. This also supports a restored conversation ID in session.
+    conversation_id = get_conversation_id()
+    if (
+        conversation_id
+        and get_history_loaded_conversation_id() != conversation_id
+        and not get_messages()
+    ):
+        try:
+            history = chat_service.get_conversation(
+                conversation_id, bearer_token=get_access_token()
+            )
+            replace_messages(
+                [
+                    {
+                        "role": item.role,
+                        "content": item.content,
+                        "tool_calls": item.tool_calls,
+                        "tool_call_id": item.tool_call_id,
+                        "created_at": item.created_at,
+                    }
+                    for item in history
+                ]
+            )
+            set_history_loaded_conversation_id(conversation_id)
+        except APIAuthenticationError:
+            st.error("Session expired. Please log in again.")
+            clear_session()
+            st.rerun()
+            return
+        except ChatServiceError as exc:
+            st.error(f"Failed to restore conversation history: {exc}")
+
     # Display existing conversation messages
     messages = get_messages()
     if messages:
@@ -277,6 +311,19 @@ def _render_chat_interface(chat_service: ChatService) -> None:
             return
 
         conversation_id = get_conversation_id()
+        pending_message, pending_key = get_chat_submission()
+        if pending_message and pending_key and pending_message != prompt.strip():
+            st.error(
+                "A previous chat submission has an unresolved outcome. "
+                "Retry that exact message first; sending a different message "
+                "could duplicate an external action."
+            )
+            return
+        if pending_message == prompt.strip() and pending_key:
+            idempotency_key = pending_key
+        else:
+            idempotency_key = str(uuid.uuid4())
+            set_chat_submission(prompt.strip(), idempotency_key)
 
         with st.spinner("Sending message..."):
             try:
@@ -284,6 +331,7 @@ def _render_chat_interface(chat_service: ChatService) -> None:
                     prompt.strip(),
                     conversation_id=conversation_id,
                     bearer_token=get_access_token(),
+                    idempotency_key=idempotency_key,
                 )
             except APIAuthenticationError:
                 st.error("Session expired or invalid token. Please log in again.")
@@ -293,6 +341,10 @@ def _render_chat_interface(chat_service: ChatService) -> None:
             except ChatServiceError as exc:
                 st.error(f"Failed to send message: {exc}")
                 return
+
+        # A successful response resolves this logical submission; the next
+        # user message receives a fresh idempotency key.
+        clear_chat_submission()
 
         # Store the conversation ID for subsequent messages
         if result.conversation_id:
@@ -333,7 +385,7 @@ def _render_approval_panel(approval_service: ApprovalService) -> None:
         st.error(f"Failed to load pending approvals: {exc}")
         return
 
-    _render_approval_action_results()
+    _render_approval_action_results(approval_service)
 
     if not pending_approvals:
         st.caption("No pending approvals.")
@@ -439,7 +491,9 @@ def _render_approval_panel(approval_service: ApprovalService) -> None:
                         st.error(f"Failed to execute: {exc}")
 
 
-def _render_approval_action_results() -> None:
+def _render_approval_action_results(
+    approval_service: ApprovalService | None = None,
+) -> None:
     """Render persisted approval outcomes after Streamlit reruns."""
     results = get_approval_action_results()
     if not results:
@@ -473,6 +527,48 @@ def _render_approval_action_results() -> None:
                 st.info(f"Execution status for {approval_id}: {status}")
         elif action == "approve":
             st.success(f"Approval action recorded: {status}.")
+            # Approved items no longer appear in GET /approvals/pending.
+            # Keep the approved ID in session action results and execute from
+            # here, using the backend's owner-scoped current state as authority.
+            if status == "approved" and approval_service is not None:
+                if st.button(
+                    "Execute approved action",
+                    key=f"execute_approved_{approval_id}",
+                    use_container_width=True,
+                ):
+                    try:
+                        current = approval_service.get_by_id(
+                            approval_id, bearer_token=get_access_token()
+                        )
+                        if current is None:
+                            st.error("Approval no longer exists or is inaccessible.")
+                        elif current.status != "approved":
+                            st.warning(
+                                f"Execution is unavailable: current approval status is "
+                                f"{current.status}."
+                            )
+                        else:
+                            action_result = approval_service.execute(
+                                approval_id, bearer_token=get_access_token()
+                            )
+                            set_approval_action_result(
+                                approval_id,
+                                {
+                                    "action": "execute",
+                                    "status": action_result.status,
+                                    "execution_result": action_result.execution_result,
+                                    "execution_error": action_result.execution_error,
+                                    "reconciliation_notes": action_result.reconciliation_notes,
+                                    "executed_at": action_result.executed_at,
+                                },
+                            )
+                            st.rerun()
+                    except APIAuthenticationError:
+                        st.error("Session expired. Please log in again.")
+                        clear_session()
+                        st.rerun()
+                    except ApprovalServiceError as exc:
+                        st.error(f"Execution outcome could not be confirmed: {exc}")
         elif action == "reject":
             st.info(f"Rejection action recorded: {status}.")
 

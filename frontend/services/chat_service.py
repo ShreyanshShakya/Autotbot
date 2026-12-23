@@ -103,13 +103,13 @@ class ChatService:
         message: str,
         conversation_id: str | None = None,
         bearer_token: str | None = None,
+        idempotency_key: str | None = None,
     ) -> ChatResult:
         """Send a chat message to the backend.
 
         Calls POST /api/v1/chat with the authenticated user's bearer token.
-        Generates a unique idempotency key for each logical message submission
-        so that retries of the same request are safely deduplicated by the
-        backend.
+        Uses a caller-supplied key for a pending logical submission, or generates
+        one when called directly, so the backend can deduplicate retries.
 
         Args:
             message: The user's message text.
@@ -129,7 +129,7 @@ class ChatService:
         if not message or not message.strip():
             raise ChatError("message must not be empty")
 
-        idempotency_key = str(uuid.uuid4())
+        request_key = idempotency_key or str(uuid.uuid4())
 
         try:
             response = self._client.post(
@@ -139,7 +139,7 @@ class ChatService:
                     "conversation_id": conversation_id,
                 },
                 bearer_token=bearer_token,
-                extra_headers={"Idempotency-Key": idempotency_key},
+                extra_headers={"Idempotency-Key": request_key},
             )
         except APIAuthenticationError as exc:
             # Preserve HTTP 401 semantics while retaining the ChatError API.
@@ -163,7 +163,7 @@ class ChatService:
             status=payload.get("status", "unknown"),
             iterations=payload.get("iterations", 0),
             tool_executions=payload.get("tool_executions", []),
-            pending_actions=payload.get("pending_actions", []),
+            pending_actions=payload.get("pending_approvals", payload.get("pending_actions", [])),
             error=payload.get("error"),
         )
 

@@ -18,6 +18,9 @@ _CURRENT_USER_KEY = "current_user"
 _AUTHENTICATED_KEY = "authenticated"
 _CONVERSATION_ID_KEY = "conversation_id"
 _MESSAGES_KEY = "messages"
+_CHAT_IDEMPOTENCY_KEY = "chat_idempotency_key"
+_CHAT_PENDING_MESSAGE_KEY = "chat_pending_message"
+_HISTORY_LOADED_CONVERSATION_KEY = "history_loaded_conversation_id"
 
 # Approval state keys.
 _PENDING_APPROVALS_KEY = "pending_approvals"
@@ -35,6 +38,9 @@ _LOGOUT_KEYS = (
     _AUTHENTICATED_KEY,
     _CONVERSATION_ID_KEY,
     _MESSAGES_KEY,
+    _CHAT_IDEMPOTENCY_KEY,
+    _CHAT_PENDING_MESSAGE_KEY,
+    _HISTORY_LOADED_CONVERSATION_KEY,
     _PENDING_APPROVALS_KEY,
     _CURRENT_APPROVAL_KEY,
     _APPROVAL_ACTION_RESULTS_KEY,
@@ -55,6 +61,9 @@ def initialize_session_state() -> None:
         _AUTHENTICATED_KEY: False,
         _CONVERSATION_ID_KEY: None,
         _MESSAGES_KEY: [],
+        _CHAT_IDEMPOTENCY_KEY: None,
+        _CHAT_PENDING_MESSAGE_KEY: None,
+        _HISTORY_LOADED_CONVERSATION_KEY: None,
         _PENDING_APPROVALS_KEY: [],
         _CURRENT_APPROVAL_KEY: None,
         _APPROVAL_ACTION_RESULTS_KEY: {},
@@ -102,9 +111,44 @@ def set_conversation_id(conversation_id: str | None) -> None:
     st.session_state[_CONVERSATION_ID_KEY] = conversation_id
 
 
+def get_chat_submission() -> tuple[str | None, str | None]:
+    """Return the pending logical chat message and its idempotency key."""
+    return (
+        st.session_state.get(_CHAT_PENDING_MESSAGE_KEY),
+        st.session_state.get(_CHAT_IDEMPOTENCY_KEY),
+    )
+
+
+def set_chat_submission(message: str, idempotency_key: str) -> None:
+    """Persist a logical chat submission so ambiguous retries reuse its key."""
+    st.session_state[_CHAT_PENDING_MESSAGE_KEY] = message
+    st.session_state[_CHAT_IDEMPOTENCY_KEY] = idempotency_key
+
+
+def clear_chat_submission() -> None:
+    """Clear a chat submission after the backend returns a definitive response."""
+    st.session_state[_CHAT_PENDING_MESSAGE_KEY] = None
+    st.session_state[_CHAT_IDEMPOTENCY_KEY] = None
+
+
+def get_history_loaded_conversation_id() -> str | None:
+    """Return the conversation ID whose persisted history was last loaded."""
+    return st.session_state.get(_HISTORY_LOADED_CONVERSATION_KEY)
+
+
+def set_history_loaded_conversation_id(conversation_id: str | None) -> None:
+    """Mark a conversation's persisted history as loaded."""
+    st.session_state[_HISTORY_LOADED_CONVERSATION_KEY] = conversation_id
+
+
 def get_messages() -> list[dict[str, Any]]:
     """Return the conversation message history."""
     return cast("list[dict[str, Any]]", st.session_state.get(_MESSAGES_KEY, []))
+
+
+def replace_messages(messages: list[dict[str, Any]]) -> None:
+    """Replace local transcript with backend-authoritative history."""
+    st.session_state[_MESSAGES_KEY] = list(messages)
 
 
 def append_message(message: dict[str, Any]) -> None:
@@ -228,7 +272,13 @@ __all__ = [
     "get_conversation_id",
     "set_conversation_id",
     "get_messages",
+    "get_chat_submission",
+    "set_chat_submission",
+    "clear_chat_submission",
+    "get_history_loaded_conversation_id",
+    "set_history_loaded_conversation_id",
     "append_message",
+    "replace_messages",
     "clear_session",
     "get_token_received_at",
     "set_token_received_at",

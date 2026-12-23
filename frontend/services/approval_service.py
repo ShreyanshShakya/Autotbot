@@ -19,6 +19,55 @@ from services.api_client import (
 
 APPROVALS_PATH = "/api/v1/approvals"
 
+# Required fields that every backend approval response must contain.
+# These match the backend ApprovalResponse schema (schemas.py).
+_APPROVAL_REQUIRED_FIELDS: dict[str, type] = {
+    "id": str,
+    "tool_name": str,
+    "arguments": dict,
+    "status": str,
+    "created_at": str,
+    "updated_at": str,
+}
+
+
+def _validate_approval_response(
+    payload: Any,
+    operation: str,
+) -> dict[str, Any]:
+    """Validate that a backend approval response has the required structure.
+
+    Requires a JSON object with all required fields present and correctly
+    typed. Rejects arrays, null, scalars, empty objects, and partial objects.
+
+    Args:
+        payload: The parsed JSON response body.
+        operation: The name of the operation (for error messages).
+
+    Returns:
+        The validated payload dict.
+
+    Raises:
+        ApprovalError: If the response is not a dict, is missing required
+            fields, or has fields with incorrect types.
+    """
+    if not isinstance(payload, dict):
+        raise ApprovalError(
+            f"{operation} response is not a JSON object"
+        )
+
+    for field, expected_type in _APPROVAL_REQUIRED_FIELDS.items():
+        if field not in payload:
+            raise ApprovalError(
+                f"{operation} response missing required field: {field}"
+            )
+        if not isinstance(payload[field], expected_type):
+            raise ApprovalError(
+                f"{operation} response field '{field}' has invalid type"
+            )
+
+    return payload
+
 
 class ApprovalServiceError(APIClientError):
     """Base exception for approval service errors."""
@@ -151,16 +200,15 @@ class ApprovalService:
 
         requests: list[ApprovalRequest] = []
         for item in items_raw:
-            if not isinstance(item, dict):
-                continue
+            _validated_item = _validate_approval_response(item, "list_pending")
             requests.append(
                 ApprovalRequest(
-                    approval_id=item.get("approval_id", ""),
-                    tool_name=item.get("tool_name", ""),
-                    arguments=item.get("arguments", {}),
-                    status=item.get("status", ""),
-                    created_at=item.get("created_at", ""),
-                    updated_at=item.get("updated_at", ""),
+                    approval_id=_validated_item["id"],
+                    tool_name=_validated_item["tool_name"],
+                    arguments=_validated_item["arguments"],
+                    status=_validated_item["status"],
+                    created_at=_validated_item["created_at"],
+                    updated_at=_validated_item["updated_at"],
                     expires_at=item.get("expires_at"),
                     batch_id=item.get("batch_id"),
                     execution_result=item.get("execution_result"),
@@ -213,13 +261,15 @@ class ApprovalService:
         except ValueError as exc:
             raise ApprovalError("Invalid approval response from backend") from exc
 
+        _validated = _validate_approval_response(payload, "get_by_id")
+
         return ApprovalRequest(
-            approval_id=payload.get("approval_id", ""),
-            tool_name=payload.get("tool_name", ""),
-            arguments=payload.get("arguments", {}),
-            status=payload.get("status", ""),
-            created_at=payload.get("created_at", ""),
-            updated_at=payload.get("updated_at", ""),
+            approval_id=_validated["id"],
+            tool_name=_validated["tool_name"],
+            arguments=_validated["arguments"],
+            status=_validated["status"],
+            created_at=_validated["created_at"],
+            updated_at=_validated["updated_at"],
             expires_at=payload.get("expires_at"),
             batch_id=payload.get("batch_id"),
             execution_result=payload.get("execution_result"),
@@ -267,10 +317,12 @@ class ApprovalService:
         except ValueError as exc:
             raise ApprovalError("Invalid approval response from backend") from exc
 
+        _validated = _validate_approval_response(payload, "approve")
+
         return ApprovalResult(
-            approval_id=payload.get("approval_id", approval_id),
-            tool_name=payload.get("tool_name", ""),
-            status=payload.get("status", ""),
+            approval_id=_validated["id"],
+            tool_name=_validated["tool_name"],
+            status=_validated["status"],
             execution_result=payload.get("execution_result"),
             execution_error=payload.get("execution_error"),
             executed_at=payload.get("executed_at"),
@@ -316,15 +368,60 @@ class ApprovalService:
         except ValueError as exc:
             raise ApprovalError("Invalid rejection response from backend") from exc
 
+        _validated = _validate_approval_response(payload, "reject")
+
         return ApprovalResult(
-            approval_id=payload.get("approval_id", approval_id),
-            tool_name=payload.get("tool_name", ""),
-            status=payload.get("status", ""),
+            approval_id=_validated["id"],
+            tool_name=_validated["tool_name"],
+            status=_validated["status"],
             execution_result=payload.get("execution_result"),
             execution_error=payload.get("execution_error"),
             executed_at=payload.get("executed_at"),
             reconciliation_notes=payload.get("reconciliation_notes"),
         )
+
+    def _reconcile_execution_outcome(
+        self,
+        approval_id: str,
+        *,
+        bearer_token: str | None,
+        cause: Exception,
+    ) -> ApprovalResult:
+        """Resolve an ambiguous execute response from persisted backend state."""
+        try:
+            current = self.get_by_id(approval_id, bearer_token=bearer_token)
+        except APIAuthenticationError:
+            # The UI must still be able to clear an expired session.
+            raise
+        except ApprovalServiceError:
+            current = None
+
+        known_statuses = {
+            "pending",
+            "approved",
+            "rejected",
+            "expired",
+            "executing",
+            "completed",
+            "failed",
+            "requires_reconciliation",
+        }
+        if current is not None and current.status in known_statuses:
+            return ApprovalResult(
+                approval_id=current.approval_id,
+                tool_name=current.tool_name,
+                status=current.status,
+                execution_result=current.execution_result,
+                execution_error=current.execution_error,
+                executed_at=current.executed_at,
+                reconciliation_notes=current.reconciliation_notes,
+            )
+
+        raise ApprovalError(
+            "Execution outcome is not confirmed by the backend. "
+            "Do not retry automatically; refresh the approval state before "
+            "deciding whether another execution attempt is safe."
+        ) from cause
 
     def execute(
         self,
@@ -358,17 +455,36 @@ class ApprovalService:
                 "Authentication failed: invalid or expired token"
             ) from exc
         except APIClientError as exc:
-            raise ApprovalError(f"Execution request failed: {exc}") from exc
+            # The coordinator may persist an outcome before returning an error.
+            return self._reconcile_execution_outcome(
+                approval_id, bearer_token=bearer_token, cause=exc
+            )
 
         try:
             payload = response.json()
         except ValueError as exc:
-            raise ApprovalError("Invalid execution response from backend") from exc
+            # A malformed 2xx body is also ambiguous: execution may already
+            # have completed, so consult the owner-scoped persisted record.
+            return self._reconcile_execution_outcome(
+                approval_id, bearer_token=bearer_token, cause=exc
+            )
+
+        try:
+            _validated = _validate_approval_response(payload, "execute")
+        except ApprovalError as exc:
+            # A structurally malformed 2xx body (array, null, empty object,
+            # or partial object missing required fields) is ambiguous:
+            # execution may already have completed, so consult the
+            # owner-scoped persisted record rather than trusting the
+            # malformed response.
+            return self._reconcile_execution_outcome(
+                approval_id, bearer_token=bearer_token, cause=exc
+            )
 
         return ApprovalResult(
-            approval_id=payload.get("approval_id", approval_id),
-            tool_name=payload.get("tool_name", ""),
-            status=payload.get("status", ""),
+            approval_id=_validated["id"],
+            tool_name=_validated["tool_name"],
+            status=_validated["status"],
             execution_result=payload.get("execution_result"),
             execution_error=payload.get("execution_error"),
             executed_at=payload.get("executed_at"),

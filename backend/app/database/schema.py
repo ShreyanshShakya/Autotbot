@@ -11,7 +11,7 @@ from app.database.exceptions import DatabaseError, DatabaseInitializationError
 from app.database.serialization import serialize_timestamp, utc_now
 from app.database.transaction import transaction
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 _CREATE_MIGRATIONS_TABLE = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -114,6 +114,13 @@ _IDEMPOTENCY_STATUS_INDEX = """\
 CREATE INDEX IF NOT EXISTS idx_idempotency_keys_status
 ON idempotency_keys (status)
 """
+
+# Migration 9: Add error_message column to idempotency_keys so that failed
+# records can be classified as safely retryable (confirmed no side effects)
+# versus ambiguous (reconciliation required) without schema recreation.
+_IDEMPOTENCY_ERROR_MESSAGE_COLUMN = (
+    "ALTER TABLE idempotency_keys ADD COLUMN error_message TEXT"
+)
 
 _CREATE_CONVERSATIONS_TABLE = """
 CREATE TABLE IF NOT EXISTS conversations (
@@ -389,6 +396,11 @@ MIGRATIONS: tuple[Migration, ...] = (
             _RECREATE_IDEMPOTENCY_STATUS_INDEX,
             _RECREATE_IDEMPOTENCY_EXPIRES_INDEX,
         ),
+    ),
+    Migration(
+        version=9,
+        name="add error_message column to idempotency keys for failure classification",
+        statements=(_IDEMPOTENCY_ERROR_MESSAGE_COLUMN,),
     ),
 )
 
