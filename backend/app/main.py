@@ -141,6 +141,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             oidc_service = None
         app.state.oidc_service = oidc_service
 
+        from app.auth.handoff import AuthHandoffStore
+
+        app.state.auth_handoff_store = AuthHandoffStore()
+
         yield
     finally:
         await database.close()
