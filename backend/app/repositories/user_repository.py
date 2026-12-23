@@ -79,7 +79,13 @@ class UserRepository(BaseRepository):
             "created_at": str(row["created_at"]),
         }
 
-    async def create_user(self, google_sub: str, email: str) -> str:
+    async def create_user(
+        self,
+        google_sub: str,
+        email: str,
+        *,
+        user_id: str | None = None,
+    ) -> str:
         """Provision a new Autobot user for a Google subject.
 
         Args:
@@ -92,7 +98,9 @@ class UserRepository(BaseRepository):
         Raises:
             ValueError: If a user already exists for this Google subject.
         """
-        user_id = uuid4().hex[:16]
+        resolved_user_id = user_id if user_id is not None else uuid4().hex[:16]
+        if not resolved_user_id.strip():
+            raise ValueError("User ID must not be empty")
         now = utc_now()
         now_text = serialize_timestamp(now)
 
@@ -105,7 +113,7 @@ class UserRepository(BaseRepository):
                     ) VALUES (?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        user_id,
+                        resolved_user_id,
                         google_sub,
                         email,
                         1,
@@ -125,7 +133,7 @@ class UserRepository(BaseRepository):
                     f"User already exists for Google subject '{google_sub}'"
                 ) from exc
 
-        return user_id
+        return resolved_user_id
 
 
 __all__ = ["UserRepository"]

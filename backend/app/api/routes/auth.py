@@ -91,6 +91,7 @@ async def issue_token(
         await user_repository.create_user(
             f"development:{user_id}",
             f"{user_id}@development.invalid",
+            user_id=user_id,
         )
         user_record = await user_repository.get_by_user_id(user_id)
 
