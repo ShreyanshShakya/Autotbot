@@ -147,10 +147,14 @@ The current frontend milestone (M3.3) includes:
 
 Not yet delivered in this frontend:
 
-- ⏳ Google Workspace connection UI and browser OAuth callback handoff
-- ❌ Database access from frontend (intentionally prohibited)
-- ❌ Production login or user registration (development login only)
+- ✅ Google OIDC sign-in entry point and one-time callback handoff exchange
+- ✅ Backend session revocation on explicit logout
+- ❌ Durable browser-refresh session restoration (requires a browser credential strategy)
+- ❌ Google Workspace connection management UI (separate from Autobot sign-in)
 
-The backend Google OAuth routes and Workspace tools are separate from a complete
-browser-facing connection experience. The UI remains pending until the OAuth
-callback/return flow is defined and verified end to end.
+Google sign-in redirects through the backend OIDC callback. The callback issues
+a short-lived, single-use handoff code; Streamlit exchanges it for a persistent
+server-tracked Autobot session and immediately clears the code from its URL.
+The handoff store is currently in-process and supports a single backend worker;
+multi-worker deployments require shared storage. Access tokens are held in
+Streamlit session state and are not persisted to browser local storage.
