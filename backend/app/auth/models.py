@@ -42,6 +42,7 @@ def create_access_token(
     secret_key: str,
     algorithm: str = "HS256",
     expires_delta: timedelta | None = None,
+    expires_at: datetime | None = None,
     issuer: str | None = None,
     audience: str | None = None,
     active: bool | None = None,
@@ -55,6 +56,7 @@ def create_access_token(
         secret_key: Signing secret (must not be the insecure default in production).
         algorithm: JWT signing algorithm.
         expires_delta: Optional custom token lifetime.
+        expires_at: Optional absolute expiry shared with the persisted session.
         issuer: Optional issuer claim override.
         audience: Optional audience claim override.
         active: Optional active status claim.
@@ -67,7 +69,7 @@ def create_access_token(
     now = datetime.now(timezone.utc)  # noqa: UP017
     if expires_delta is None:
         expires_delta = timedelta(minutes=30)
-    expire = now + expires_delta
+    expire = expires_at if expires_at is not None else now + expires_delta
 
     payload: dict[str, Any] = {
         "sub": user_id,

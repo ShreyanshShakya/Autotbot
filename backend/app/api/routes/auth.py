@@ -115,6 +115,7 @@ async def issue_token(
         user_id=user_id,
         settings=settings,
         jti=jti,
+        expires_at=expires_at,
     )
     return {
         "access_token": token,

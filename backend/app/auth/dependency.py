@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Annotated, Any
 
 import jwt
@@ -101,6 +101,7 @@ def create_user_access_token(
     settings: Settings,
     extra_claims: dict[str, Any] | None = None,
     jti: str | None = None,
+    expires_at: datetime | None = None,
 ) -> str:
     """Create an access token for a user using application settings."""
     return create_access_token(
@@ -108,6 +109,7 @@ def create_user_access_token(
         secret_key=settings.auth_secret_key,
         algorithm=settings.auth_algorithm,
         expires_delta=timedelta(minutes=settings.auth_access_token_expire_minutes),
+        expires_at=expires_at,
         issuer=settings.auth_issuer,
         audience=settings.auth_audience,
         extra_claims=extra_claims,
