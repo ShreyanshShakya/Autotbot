@@ -372,6 +372,7 @@ async def oidc_callback(
     response = RedirectResponse(url=redirect_url, status_code=status.HTTP_303_SEE_OTHER)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
+    response.headers["Referrer-Policy"] = "no-referrer"
     response.delete_cookie(cookie_name, path="/")
     return response
 
