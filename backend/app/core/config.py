@@ -116,6 +116,11 @@ class Settings(BaseSettings):
         description="Google OpenID Connect issuer",
     )
 
+    auth_frontend_url: str = Field(
+        default="http://localhost:8501",
+        description="Trusted Streamlit frontend URL for OIDC handoff redirects",
+    )
+
     @property
     def is_development(self) -> bool:
         """Check if running in development environment."""
