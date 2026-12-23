@@ -28,8 +28,8 @@ import hashlib
 import logging
 import secrets
 import time
-from urllib.parse import urlencode
 from typing import Any, cast
+from urllib.parse import urlencode
 
 import httpx
 from jose import JWTError, jwk, jwt
