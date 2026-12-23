@@ -374,8 +374,9 @@ class GoogleOIDCService:
 
         # Validate nonce from the ID token against the stored nonce
         nonce_in_token = payload.get("nonce")
-        if nonce_in_token:
-            self._state_store.validate_and_consume_nonce(nonce_in_token, browser_binding_id)
+        if not isinstance(nonce_in_token, str) or not nonce_in_token:
+            raise GoogleOAuthTokenError("ID token missing nonce claim")
+        self._state_store.validate_and_consume_nonce(nonce_in_token, browser_binding_id)
 
         google_sub = payload.get("sub")
         if not google_sub or not isinstance(google_sub, str):
