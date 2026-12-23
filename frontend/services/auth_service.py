@@ -22,6 +22,8 @@ from services.api_client import (
 )
 
 LOGIN_PATH = "/api/v1/auth/token"
+EXCHANGE_PATH = "/api/v1/auth/exchange"
+LOGOUT_PATH = "/api/v1/auth/logout"
 CURRENT_USER_PATH = "/api/v1/auth/me"
 
 
@@ -172,6 +174,44 @@ class AuthService:
             expires_at=expires_at,
         )
 
+    def exchange_google_code(self, code: str) -> AuthResult:
+        """Exchange a one-time Google OIDC handoff code for an Autobot session."""
+        if not code or not isinstance(code, str):
+            raise LoginError("Authentication code is missing")
+        try:
+            token_response = self._client.post(EXCHANGE_PATH, json={"code": code})
+            token_payload = token_response.json()
+        except APIClientError as exc:
+            raise LoginError("Google sign-in could not be completed") from exc
+        except ValueError as exc:
+            raise LoginError("Invalid session response from backend") from exc
+
+        access_token = token_payload.get("access_token")
+        expires_in = token_payload.get("expires_in")
+        if not isinstance(access_token, str) or not access_token:
+            raise LoginError("Session response missing access token")
+        if not isinstance(expires_in, int | float) or expires_in <= 0:
+            raise LoginError("Session response has invalid expiry")
+
+        try:
+            user_payload = self.verify_current_user(access_token)
+        except TokenVerificationError:
+            raise
+        user_id = user_payload.get("user_id")
+        if not isinstance(user_id, str) or not user_id:
+            raise TokenVerificationError("User response missing user_id")
+        if not user_payload.get("active", False):
+            raise LoginError("User account is inactive")
+
+        return AuthResult(
+            access_token=access_token,
+            user_id=user_id,
+            active=True,
+            role=str(user_payload.get("role", "user")),
+            expires_in=int(expires_in),
+            expires_at=datetime.now(timezone.utc) + timedelta(seconds=int(expires_in)),
+        )
+
     def verify_current_user(
         self,
         access_token: str,
@@ -213,16 +253,15 @@ class AuthService:
 
         return user_payload
 
-    def logout(self) -> None:
-        """Perform logout cleanup.
-
-        The backend does not implement token revocation, so this service
-        method is a no-op at the HTTP level. Callers are responsible for
-        clearing session state via the state module.
-        """
-        # Token revocation is not implemented in the backend. The frontend
-        # clears session state locally. No HTTP call is made.
-        return None
+    def logout(self, access_token: str | None = None) -> None:
+        """Revoke the current server-side session when a token is available."""
+        if not access_token:
+            return
+        try:
+            self._client.post(LOGOUT_PATH, bearer_token=access_token)
+        except APIAuthenticationError:
+            # An expired/revoked token is already unusable; local cleanup follows.
+            return
 
 
 __all__ = [
@@ -232,5 +271,7 @@ __all__ = [
     "LoginError",
     "TokenVerificationError",
     "LOGIN_PATH",
+    "EXCHANGE_PATH",
+    "LOGOUT_PATH",
     "CURRENT_USER_PATH",
 ]
