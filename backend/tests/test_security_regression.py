@@ -144,6 +144,58 @@ class TestAuthTokenImpersonation:
             assert resp.status_code == 422
 
 
+
+class TestPersistentSessionLogout:
+    """Logout revokes the current server-side session."""
+
+    def test_logout_revokes_current_session(self, tmp_path: Any) -> None:
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        with TestClient(app, raise_server_exceptions=False) as client:
+            jti = _seed_user_session(app, "logout-user")
+            token = create_access_token(
+                user_id="logout-user",
+                secret_key=settings.auth_secret_key,
+                algorithm=settings.auth_algorithm,
+                issuer=settings.auth_issuer,
+                audience=settings.auth_audience,
+                jti=jti,
+            )
+            headers = {"Authorization": f"Bearer {token}"}
+            logout_response = client.post("/api/v1/auth/logout", headers=headers)
+            assert logout_response.status_code == 200
+            assert logout_response.json() == {"status": "revoked"}
+
+            protected_response = client.get("/api/v1/approvals/pending", headers=headers)
+            assert protected_response.status_code == 401
+
+    def test_logout_is_idempotent(self, tmp_path: Any) -> None:
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        with TestClient(app, raise_server_exceptions=False) as client:
+            jti = _seed_user_session(app, "logout-user")
+            token = create_access_token(
+                user_id="logout-user",
+                secret_key=settings.auth_secret_key,
+                algorithm=settings.auth_algorithm,
+                issuer=settings.auth_issuer,
+                audience=settings.auth_audience,
+                jti=jti,
+            )
+            headers = {"Authorization": f"Bearer {token}"}
+            first = client.post("/api/v1/auth/logout", headers=headers)
+            second = client.post("/api/v1/auth/logout", headers=headers)
+            assert first.status_code == 200
+            assert second.status_code == 200
+            assert first.json() == second.json() == {"status": "revoked"}
+
+    def test_logout_requires_authentication(self, tmp_path: Any) -> None:
+        app = _make_app(tmp_path)
+        with TestClient(app, raise_server_exceptions=False) as client:
+            response = client.post("/api/v1/auth/logout")
+        assert response.status_code == 401
+
+
 class TestAuthMeEndpoint:
     """GET /api/v1/auth/me must require authentication."""
 

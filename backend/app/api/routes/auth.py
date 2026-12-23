@@ -13,7 +13,11 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, sta
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.api.schemas import ErrorResponse
-from app.auth.dependency import create_user_access_token, get_current_user
+from app.auth.dependency import (
+    create_user_access_token,
+    get_current_session,
+    get_current_user,
+)
 from app.auth.models import User
 from app.auth.oidc import (
     GoogleOIDCService,
@@ -145,6 +149,32 @@ async def get_current_user_info(
         "issuer": settings.auth_issuer,
         "audience": settings.auth_audience,
     }
+
+
+
+@router.post(
+    "/logout",
+    status_code=status.HTTP_200_OK,
+    summary="Revoke the current session",
+    description="Revoke the authenticated server-side session. Repeated logout is idempotent.",
+    responses={
+        200: {"description": "Session revoked"},
+        401: {"model": ErrorResponse, "description": "Authentication required"},
+    },
+)
+async def logout(
+    request: Request,
+    current_session: Annotated[Any, Depends(get_current_session)],
+) -> dict[str, str]:
+    """Revoke the current bearer token's persistent session."""
+    session_service = getattr(request.app.state, "session_service", None)
+    if session_service is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Authentication services are not initialized",
+        )
+    await session_service.revoke_session(current_session.jti)
+    return {"status": "revoked"}
 
 
 @router.get(

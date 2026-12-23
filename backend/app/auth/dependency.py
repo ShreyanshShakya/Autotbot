@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Annotated, Any
 
@@ -10,35 +11,31 @@ from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.auth.errors import AuthenticationError
-from app.auth.models import User, create_access_token, verify_access_token
+from app.auth.models import TokenData, User, create_access_token, verify_access_token
 from app.core.config import Settings
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
-async def get_current_user(
+@dataclass(frozen=True)
+class AuthenticatedSession:
+    """Verified user identity and its server-side session identifier."""
+
+    user: User
+    jti: str
+
+
+async def get_current_session(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
-) -> User:
-    """Extract and verify the authenticated user from a bearer token.
-
-    Args:
-        request: The incoming HTTP request.
-        credentials: Parsed ``Authorization: Bearer <token>`` credentials.
-
-    Returns:
-        The authenticated :class:`User`.
-
-    Raises:
-        AuthenticationError: When credentials are missing, invalid, expired,
-            or the user is inactive.
-    """
+) -> AuthenticatedSession:
+    """Verify the bearer JWT and its persistent server-side session."""
     if credentials is None or not credentials.credentials:
         raise AuthenticationError("Authentication failed")
 
     settings = request.app.state.settings
     try:
-        token_data = verify_access_token(
+        token_data: TokenData = verify_access_token(
             token=credentials.credentials,
             secret_key=settings.auth_secret_key,
             algorithm=settings.auth_algorithm,
@@ -62,11 +59,19 @@ async def get_current_user(
     if user_record is None or not user_record["active"] or not token_data.active:
         raise AuthenticationError("Authentication failed")
 
-    return User(
+    user = User(
         user_id=user_record["user_id"],
         active=user_record["active"],
         role=user_record["role"],
     )
+    return AuthenticatedSession(user=user, jti=token_data.jti)
+
+
+async def get_current_user(
+    session: Annotated[AuthenticatedSession, Depends(get_current_session)],
+) -> User:
+    """Return the current active user after JWT and database session validation."""
+    return session.user
 
 
 def create_user_access_token(
@@ -90,10 +95,12 @@ def create_user_access_token(
 
 
 __all__ = [
+    "AuthenticatedSession",
     "AuthenticationError",
     "User",
     "create_access_token",
     "create_user_access_token",
+    "get_current_session",
     "get_current_user",
     "verify_access_token",
 ]
