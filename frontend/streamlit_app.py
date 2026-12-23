@@ -56,7 +56,7 @@ PAGE_TITLE = "Autobot"
 PAGE_ICON = "🤖"
 
 
-def _render_sidebar() -> None:
+def _render_sidebar(auth_service: AuthService) -> None:
     """Render the sidebar navigation and connectivity status."""
     with st.sidebar:
         st.title(PAGE_TITLE)
@@ -76,7 +76,12 @@ def _render_sidebar() -> None:
             if expires_at:
                 st.caption(f"Token expires: {expires_at.isoformat()}")
             if st.button("Logout", use_container_width=True):
-                clear_session()
+                try:
+                    auth_service.logout(get_access_token())
+                except APIClientError as exc:
+                    st.warning(f"Server logout could not be confirmed: {exc}")
+                finally:
+                    clear_session()
                 st.rerun()
         else:
             st.info("Not authenticated")
@@ -119,10 +124,15 @@ def _render_login_form(auth_service: AuthService) -> None:
     st.title("🔐 Login")
     st.caption("Development authentication only")
 
+    st.info("Sign in with your Google account to create a secure Autobot session.")
+    google_authorize_url = f"{AppConfig.from_env().api_base_url}/api/v1/auth/google/authorize"
+    st.link_button("Continue with Google", google_authorize_url, use_container_width=True)
+
+    st.divider()
+    st.caption("Local development fallback")
     st.warning(
-        "Development authentication only. Production login is not yet "
-        "supported. This endpoint issues a JWT for a caller-supplied user "
-        "ID and must not be exposed in production."
+        "Development login uses a caller-supplied user ID and is disabled by "
+        "the backend outside development mode."
     )
 
     with st.form("login_form"):
@@ -628,8 +638,31 @@ def main() -> None:
     try:
         auth_service = AuthService(client)
 
+        # Consume a Google OIDC handoff code immediately and remove it from
+        # the browser URL before rendering any authenticated content.
+        handoff_code = st.query_params.get("auth_code")
+        if handoff_code:
+            st.query_params.clear()
+            try:
+                auth_result = auth_service.exchange_google_code(str(handoff_code))
+            except (LoginError, TokenVerificationError, APIClientError) as exc:
+                clear_session()
+                st.error(f"Google sign-in failed: {exc}")
+                return
+            set_access_token(auth_result.access_token)
+            set_current_user(
+                {
+                    "user_id": auth_result.user_id,
+                    "active": auth_result.active,
+                    "role": auth_result.role,
+                }
+            )
+            set_token_received_at(datetime.now(timezone.utc))
+            set_token_expires_at(auth_result.expires_at)
+            st.rerun()
+
         # Render the sidebar (always visible).
-        _render_sidebar()
+        _render_sidebar(auth_service)
 
         # Route based on authentication state.
         route = _render_auth_gate(auth_service)
