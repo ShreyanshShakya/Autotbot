@@ -186,6 +186,8 @@ class AuthService:
         except ValueError as exc:
             raise LoginError("Invalid session response from backend") from exc
 
+        if not isinstance(token_payload, dict):
+            raise LoginError("Session response is not a JSON object")
         access_token = token_payload.get("access_token")
         expires_in = token_payload.get("expires_in")
         if not isinstance(access_token, str) or not access_token:
