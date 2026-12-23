@@ -320,12 +320,12 @@ class TestIdempotencyConcurrency:
         than relying solely on HTTP status codes.
         """
 
+        import asyncio
+
         from app.agent.llm_client import LLMClient, LLMResponse
         from app.core.config import Settings
         from app.main import create_app
         from app.tools.registry import ToolRegistry
-
-        import asyncio
 
         registry = ToolRegistry()
         settings = Settings(
@@ -396,12 +396,12 @@ class TestIdempotencyConcurrency:
         under concurrency, and that only one request executes.
         """
 
+        import asyncio
+
         from app.agent.llm_client import LLMClient, LLMResponse
         from app.core.config import Settings
         from app.main import create_app
         from app.tools.registry import ToolRegistry
-
-        import asyncio
 
         registry = ToolRegistry()
         settings = Settings(
