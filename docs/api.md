@@ -14,6 +14,30 @@ not write persistence records, reimplement lifecycle policy, or invoke tools dir
 For domain semantics, transaction boundaries, and failure handling see
 [`docs/approval-engine.md`](approval-engine.md).
 
+## Authentication and Session Lifecycle
+
+- `GET /api/v1/auth/google/authorize` starts Google OIDC sign-in. It creates
+  state and nonce values and binds the flow to a per-flow HttpOnly browser cookie.
+- `GET /api/v1/auth/google/callback` validates the browser binding, state,
+  nonce, issuer, audience, authorized party where applicable, signature, expiry,
+  and verified email. It provisions or resolves the internal user and redirects
+  to the configured frontend with a short-lived, one-time handoff code.
+- `POST /api/v1/auth/exchange` consumes the handoff code exactly once and
+  issues a JWT backed by a persistent `user_sessions` row.
+- `POST /api/v1/auth/logout` revokes the current server-side session.
+- `GET /api/v1/auth/me` returns the active account identity and database role.
+- `POST /api/v1/auth/token` remains development-only; it is disabled outside
+  development mode.
+
+The handoff code store is in-process and therefore requires a single backend
+worker. Replace it with shared atomic storage before multi-worker deployment.
+The Streamlit frontend keeps the bearer token in its server-side session state;
+durable browser-refresh restoration is not currently provided.
+
+Production requires HTTPS for both the Google OIDC redirect URI and the
+configured `AUTH_FRONTEND_URL`. Handoff responses use `Cache-Control:
+no-store`, `Pragma: no-cache`, and `Referrer-Policy: no-referrer`.
+
 ## Application Lifecycle and Shared Resources
 
 `create_app()` in `backend/app/main.py` accepts optional `settings` and `registry`
