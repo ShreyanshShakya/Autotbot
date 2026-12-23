@@ -275,3 +275,13 @@ def validate_critical_config(settings: Settings) -> None:
                 "AUTOBOT_GOOGLE_CREDENTIAL_ENCRYPTION_KEY to a strong, random "
                 "value before deploying."
             )
+
+        if not settings.google_oidc_configured:
+            raise ValueError(
+                "GOOGLE_OIDC_CLIENT_ID and GOOGLE_OIDC_CLIENT_SECRET must be "
+                "set in production to enable Google sign-in."
+            )
+        if not settings.google_oidc_redirect_uri.strip().startswith("https://"):
+            raise ValueError("GOOGLE_OIDC_REDIRECT_URI must use HTTPS in production.")
+        if not settings.auth_frontend_url.strip().startswith("https://"):
+            raise ValueError("AUTH_FRONTEND_URL must use HTTPS in production.")
