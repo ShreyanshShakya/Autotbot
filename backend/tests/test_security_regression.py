@@ -802,7 +802,6 @@ class TestOIDCSessionExchange:
 
     def test_exchange_issues_session_and_replay_is_rejected(self, tmp_path: Any) -> None:
         app = _make_app(tmp_path)
-        _seed_user_session(app, "google-login-user")
 
         class _OneTimeStore:
             def __init__(self) -> None:
@@ -816,6 +815,7 @@ class TestOIDCSessionExchange:
 
         app.state.auth_handoff_store = _OneTimeStore()
         with TestClient(app, raise_server_exceptions=False) as client:
+            _seed_user_session(app, "google-login-user")
             response = client.post(
                 "/api/v1/auth/exchange",
                 json={"code": "valid-one-time-code"},
