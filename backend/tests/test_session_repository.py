@@ -7,17 +7,17 @@ revocation, and foreign-key enforcement for the ``user_sessions`` table.
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
-from datetime import timedelta, timezone
+from datetime import timedelta
+from sqlite3 import IntegrityError
 from typing import Any
 
 import pytest
-from sqlite3 import IntegrityError
+
+from app.database.serialization import serialize_timestamp, utc_now
 
 # Import app.main first to break the pre-existing circular import in
 # app.repositories.__init__.
 from app.main import create_app  # noqa: E402, F401
-
-from app.database.serialization import serialize_timestamp, utc_now
 
 
 class TestSessionRepository:
@@ -47,7 +47,9 @@ class TestSessionRepository:
         return utc_now() + timedelta(minutes=30)
 
     @pytest.mark.asyncio
-    async def test_create_and_retrieve_session(self, repo: Any, user_id: str, future_expires_at: Any) -> None:
+    async def test_create_and_retrieve_session(
+        self, repo: Any, user_id: str, future_expires_at: Any
+    ) -> None:
         jti = "jti-test-001"
 
         await repo.create_session(jti, user_id, future_expires_at)
@@ -66,7 +68,9 @@ class TestSessionRepository:
         assert session is None
 
     @pytest.mark.asyncio
-    async def test_create_duplicate_jti_raises(self, repo: Any, user_id: str, future_expires_at: Any) -> None:
+    async def test_create_duplicate_jti_raises(
+        self, repo: Any, user_id: str, future_expires_at: Any
+    ) -> None:
         jti = "jti-test-duplicate"
 
         await repo.create_session(jti, user_id, future_expires_at)
@@ -75,7 +79,9 @@ class TestSessionRepository:
             await repo.create_session(jti, user_id, future_expires_at)
 
     @pytest.mark.asyncio
-    async def test_revoke_session_marks_revoked(self, repo: Any, user_id: str, future_expires_at: Any) -> None:
+    async def test_revoke_session_marks_revoked(
+        self, repo: Any, user_id: str, future_expires_at: Any
+    ) -> None:
         jti = "jti-test-revoke"
 
         await repo.create_session(jti, user_id, future_expires_at)
@@ -88,7 +94,9 @@ class TestSessionRepository:
         assert session["revoked_at"] is not None
 
     @pytest.mark.asyncio
-    async def test_revoke_session_idempotent(self, repo: Any, user_id: str, future_expires_at: Any) -> None:
+    async def test_revoke_session_idempotent(
+        self, repo: Any, user_id: str, future_expires_at: Any
+    ) -> None:
         jti = "jti-test-idempotent"
 
         await repo.create_session(jti, user_id, future_expires_at)
@@ -113,14 +121,18 @@ class TestSessionRepository:
         assert result is False
 
     @pytest.mark.asyncio
-    async def test_foreign_key_rejects_unknown_user(self, repo: Any, future_expires_at: Any) -> None:
+    async def test_foreign_key_rejects_unknown_user(
+        self, repo: Any, future_expires_at: Any
+    ) -> None:
         jti = "jti-test-fk"
 
         with pytest.raises(IntegrityError):
             await repo.create_session(jti, "nonexistent-user", future_expires_at)
 
     @pytest.mark.asyncio
-    async def test_multiple_sessions_per_user(self, repo: Any, user_id: str, future_expires_at: Any) -> None:
+    async def test_multiple_sessions_per_user(
+        self, repo: Any, user_id: str, future_expires_at: Any
+    ) -> None:
         await repo.create_session("jti-user-1", user_id, future_expires_at)
         await repo.create_session("jti-user-2", user_id, future_expires_at)
 
