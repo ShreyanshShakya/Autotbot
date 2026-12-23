@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlencode, urlsplit
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
@@ -351,16 +352,90 @@ async def oidc_callback(
             identity["google_email"],
         )
 
-    response = JSONResponse(
-        status_code=status.HTTP_200_OK,
-        content={
-            "status": "verified",
-            "user_id": user_id,
-            "google_sub": identity["google_sub"],
-            "google_email": identity["google_email"],
-        },
-    )
+    handoff_store = getattr(request.app.state, "auth_handoff_store", None)
+    if handoff_store is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Authentication handoff is not initialized",
+        )
+
+    handoff_code = await handoff_store.issue(user_id)
+    frontend_url = settings.auth_frontend_url
+    parsed_frontend_url = urlsplit(frontend_url)
+    if parsed_frontend_url.scheme not in {"http", "https"} or not parsed_frontend_url.netloc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Frontend redirect URL is invalid",
+        )
+    separator = "&" if parsed_frontend_url.query else "?"
+    redirect_url = f"{frontend_url}{separator}{urlencode({'auth_code': handoff_code})}"
+    response = RedirectResponse(url=redirect_url, status_code=status.HTTP_303_SEE_OTHER)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
     response.delete_cookie(cookie_name, path="/")
+    return response
+
+
+@router.post(
+    "/exchange",
+    status_code=status.HTTP_200_OK,
+    summary="Exchange a one-time Google login code",
+    description=(
+        "Exchange a short-lived, single-use OIDC handoff code for a persistent "
+        "Autobot bearer session. Codes are consumed atomically and cannot be replayed."
+    ),
+    responses={
+        200: {"description": "Persistent Autobot session issued"},
+        400: {"model": ErrorResponse, "description": "Invalid or expired handoff code"},
+    },
+)
+async def exchange_auth_code(
+    request: Request,
+    code: Annotated[str, Body(embed=True, min_length=1, max_length=256)],
+) -> JSONResponse:
+    """Consume a one-time OIDC handoff and issue a persistent session token."""
+    handoff_store = getattr(request.app.state, "auth_handoff_store", None)
+    session_service = getattr(request.app.state, "session_service", None)
+    user_repository = getattr(request.app.state, "user_repository", None)
+    settings = request.app.state.settings
+    if handoff_store is None or session_service is None or user_repository is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Authentication services are not initialized",
+        )
+
+    user_id = await handoff_store.consume(code)
+    if user_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Authentication failed",
+        )
+
+    user_record = await user_repository.get_by_user_id(user_id)
+    if user_record is None or not user_record["active"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Authentication failed",
+        )
+
+    expires_delta = timedelta(minutes=settings.auth_access_token_expire_minutes)
+    expires_at = datetime.now(UTC) + expires_delta
+    jti = await session_service.issue_session(user_id, expires_at)
+    access_token = create_user_access_token(
+        user_id=user_id,
+        settings=settings,
+        jti=jti,
+        expires_at=expires_at,
+    )
+    response = JSONResponse(
+        content={
+            "access_token": access_token,
+            "token_type": "bearer",
+            "expires_in": settings.auth_access_token_expire_minutes * 60,
+        }
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
     return response
 
 
