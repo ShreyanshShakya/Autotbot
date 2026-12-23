@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Annotated, Any
 
 import jwt
@@ -80,7 +81,7 @@ def create_user_access_token(
         user_id=user_id,
         secret_key=settings.auth_secret_key,
         algorithm=settings.auth_algorithm,
-        expires_delta=None,
+        expires_delta=timedelta(minutes=settings.auth_access_token_expire_minutes),
         issuer=settings.auth_issuer,
         audience=settings.auth_audience,
         extra_claims=extra_claims,

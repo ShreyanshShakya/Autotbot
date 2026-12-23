@@ -7,6 +7,7 @@ OpenID Connect Authorization Code Flow for Autobot login.
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -75,9 +76,38 @@ async def issue_token(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Token issuance is disabled in production",
         )
+    user_repository = getattr(request.app.state, "user_repository", None)
+    session_service = getattr(request.app.state, "session_service", None)
+    if user_repository is None or session_service is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Authentication services are not initialized",
+        )
+
+    user_record = await user_repository.get_by_user_id(user_id)
+    if user_record is None:
+        # Development-only identities are explicitly namespaced and never
+        # used by the Google OIDC provisioning path.
+        await user_repository.create_user(
+            f"development:{user_id}",
+            f"{user_id}@development.invalid",
+        )
+        user_record = await user_repository.get_by_user_id(user_id)
+
+    if user_record is None or not user_record["active"]:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication failed",
+            headers={"WWW-Authenticate": 'Bearer realm="autobot"'},
+        )
+
+    expires_delta = timedelta(minutes=settings.auth_access_token_expire_minutes)
+    expires_at = datetime.now(UTC) + expires_delta
+    jti = await session_service.issue_session(user_id, expires_at)
     token = create_user_access_token(
         user_id=user_id,
         settings=settings,
+        jti=jti,
     )
     return {
         "access_token": token,
