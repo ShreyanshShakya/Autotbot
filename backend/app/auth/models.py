@@ -82,7 +82,7 @@ def create_access_token(
         payload["aud"] = audience
 
     # Reject reserved claims in extra_claims to prevent overriding security-critical fields.
-    _RESERVED_CLAIMS = {"sub", "iat", "exp", "iss", "aud", "active", "jti"}
+    _RESERVED_CLAIMS = {"sub", "iat", "exp", "nbf", "iss", "aud", "active", "jti"}
     if extra_claims:
         conflicting = set(extra_claims.keys()) & _RESERVED_CLAIMS
         if conflicting:

@@ -500,6 +500,23 @@ class TestTokenValidation:
             )
 
     @pytest.mark.asyncio
+    async def test_extra_claims_cannot_override_nbf(self, tmp_path: Any) -> None:
+        """extra_claims cannot override the not-before claim."""
+        from app.auth.models import create_access_token
+
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        with pytest.raises(ValueError, match="cannot override reserved claims"):
+            create_access_token(
+                user_id="test-user",
+                secret_key=settings.auth_secret_key,
+                algorithm=settings.auth_algorithm,
+                issuer=settings.auth_issuer,
+                audience=settings.auth_audience,
+                extra_claims={"nbf": 0},
+            )
+
+    @pytest.mark.asyncio
     async def test_extra_claims_cannot_override_iat(self, tmp_path: Any) -> None:
         """extra_claims cannot override iat claim."""
         from app.auth.models import create_access_token
