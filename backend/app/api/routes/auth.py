@@ -196,7 +196,6 @@ async def logout(
 )
 async def authorize_google_oidc(
     request: Request,
-    settings: Annotated[Settings, Depends(get_settings)],
 ) -> RedirectResponse:
     """Initiate the Google OpenID Connect Authorization Code Flow.
 
@@ -212,6 +211,7 @@ async def authorize_google_oidc(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Google OIDC service is not initialized",
         )
+    settings = request.app.state.settings
 
     # The state binds the authorization request to the login flow. Since no
     # Autobot user is authenticated yet, correlation between authorize and
