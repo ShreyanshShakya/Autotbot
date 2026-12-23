@@ -153,9 +153,12 @@ class ApprovalService:
         for item in items_raw:
             if not isinstance(item, dict):
                 continue
+            raw_approval_id = item.get("id") or item.get("approval_id") or ""
+            if not isinstance(raw_approval_id, str):
+                continue
             requests.append(
                 ApprovalRequest(
-                    approval_id=item.get("id", item.get("approval_id", "")),
+                    approval_id=raw_approval_id,
                     tool_name=item.get("tool_name", ""),
                     arguments=item.get("arguments", {}),
                     status=item.get("status", ""),

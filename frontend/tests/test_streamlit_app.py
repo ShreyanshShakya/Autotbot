@@ -44,8 +44,8 @@ def test_pending_approval_panel_renders_without_action_click() -> None:
     initialize_session_state()
 
     fake_st = _FakeStreamlit()
-    original_st = streamlit_app.st
-    streamlit_app.st = fake_st  # type: ignore[assignment]
+    original_st = getattr(streamlit_app, "st")  # noqa: B009
+    setattr(streamlit_app, "st", fake_st)  # noqa: B010
 
     approval = SimpleNamespace(
         approval_id="0123456789abcdef",
@@ -62,7 +62,7 @@ def test_pending_approval_panel_renders_without_action_click() -> None:
     try:
         streamlit_app._render_approval_panel(_ApprovalService())  # type: ignore[arg-type]
     finally:
-        streamlit_app.st = original_st
+        setattr(streamlit_app, "st", original_st)  # noqa: B010
 
     assert ("subheader", "Pending Approvals") in fake_st.rendered
     assert any(
@@ -75,7 +75,7 @@ def test_execution_outcomes_are_rendered_from_session_state() -> None:
     """Completed, failed, and reconciliation outcomes remain visible on rerun."""
     from state import set_approval_action_result
 
-    cases = [
+    cases: list[tuple[dict[str, Any], str, str]] = [
         (
             {"action": "execute", "status": "completed", "execution_result": {"draft_id": "d1"}},
             "success",
@@ -97,14 +97,14 @@ def test_execution_outcomes_are_rendered_from_session_state() -> None:
         ),
     ]
 
-    original_st = streamlit_app.st
+    original_st = getattr(streamlit_app, "st")  # noqa: B009
     try:
         for result, expected_method, expected_text in cases:
             st.session_state.clear()
             initialize_session_state()
             set_approval_action_result("0123456789abcdef", result)
             fake_st = _FakeStreamlit()
-            streamlit_app.st = fake_st  # type: ignore[assignment]
+            setattr(streamlit_app, "st", fake_st)  # noqa: B010
 
             streamlit_app._render_approval_action_results()
 
@@ -113,7 +113,7 @@ def test_execution_outcomes_are_rendered_from_session_state() -> None:
                 for name, value in fake_st.rendered
             )
     finally:
-        streamlit_app.st = original_st
+        setattr(streamlit_app, "st", original_st)  # noqa: B010
 
 
 def test_chat_interface_rehydrates_persisted_history() -> None:
@@ -123,8 +123,8 @@ def test_chat_interface_rehydrates_persisted_history() -> None:
     set_conversation_id("conv-restore")
 
     fake_st = _FakeStreamlit()
-    original_st = streamlit_app.st
-    streamlit_app.st = fake_st  # type: ignore[assignment]
+    original_st = getattr(streamlit_app, "st")  # noqa: B009
+    setattr(streamlit_app, "st", fake_st)  # noqa: B010
 
     class _ChatService:
         def get_conversation(
@@ -151,7 +151,7 @@ def test_chat_interface_rehydrates_persisted_history() -> None:
     try:
         streamlit_app._render_chat_interface(_ChatService())  # type: ignore[arg-type]
     finally:
-        streamlit_app.st = original_st
+        setattr(streamlit_app, "st", original_st)  # noqa: B010
 
     assert [item["content"] for item in get_messages()] == [
         "Persisted question",
@@ -193,14 +193,14 @@ def test_approved_action_remains_executable_after_pending_list_refresh() -> None
             )
 
     fake_st = _FakeStreamlit(clicked_button="Execute approved action")
-    original_st = streamlit_app.st
-    streamlit_app.st = fake_st  # type: ignore[assignment]
+    original_st = getattr(streamlit_app, "st")  # noqa: B009
+    setattr(streamlit_app, "st", fake_st)  # noqa: B010
     try:
         streamlit_app._render_approval_action_results(
             _ApprovalService()  # type: ignore[arg-type]
         )
     finally:
-        streamlit_app.st = original_st
+        setattr(streamlit_app, "st", original_st)  # noqa: B010
 
     assert get_approval_action_results()[approval_id]["status"] == "completed"
     assert ("button", "Execute approved action") in fake_st.rendered
