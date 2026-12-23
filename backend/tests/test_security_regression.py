@@ -724,44 +724,76 @@ class TestTokenValidation:
                 extra_claims={"iat": 0},
             )
 
-    """Cross-user access to approvals and conversations must be blocked."""
+class TestCrossUserAccess:
+    """Cross-user access to persisted resources must be blocked at the API boundary."""
 
-    def test_user_cannot_access_another_users_approval(self, tmp_path: Any) -> None:
-        """User 2 cannot retrieve User 1's approval."""
+    def test_user_cannot_read_or_mutate_another_users_approval(self, tmp_path: Any) -> None:
         app = _make_app(tmp_path)
-
-        # User 1 tries to access a nonexistent approval
         app.dependency_overrides[get_current_user] = lambda: User(
-            user_id="user-0000000000000001",
-            active=True,
-            role="user",
-        )
-        with TestClient(app, raise_server_exceptions=False) as client1:
-            resp = client1.get("/api/v1/approvals/nonexistent-0000000000000000")
-            # Even nonexistent IDs should return 404, not leak info
-
-        # User 2 tries to access user 1's (nonexistent) approval
-        app.dependency_overrides[get_current_user] = lambda: User(
-            user_id="user-0000000000000002",
-            active=True,
-            role="user",
-        )
-        with TestClient(app, raise_server_exceptions=False) as client2:
-            resp = client2.get("/api/v1/approvals/nonexistent-0000000000000000")
-            assert resp.status_code == 404
-
-    def test_user_cannot_access_another_users_conversation(self, tmp_path: Any) -> None:
-        """User 2 cannot retrieve User 1's conversation."""
-        app = _make_app(tmp_path)
-
-        app.dependency_overrides[get_current_user] = lambda: User(
-            user_id="user-0000000000000001",
-            active=True,
-            role="user",
+            user_id="user-0000000000000001", active=True, role="user"
         )
         with TestClient(app, raise_server_exceptions=False) as client:
-            resp = client.get("/api/v1/chat/nonexistent-conv-000000000000")
-            assert resp.status_code == 404
+            created = client.post(
+                "/api/v1/approvals",
+                json={
+                    "tool_name": "create_note",
+                    "arguments": {"title": "Private", "body": "User A content"},
+                },
+            )
+            assert created.status_code == 201
+            approval_id = created.json()["id"]
+
+            app.dependency_overrides[get_current_user] = lambda: User(
+                user_id="user-0000000000000002", active=True, role="user"
+            )
+            assert client.get(f"/api/v1/approvals/{approval_id}").status_code == 404
+            assert client.post(f"/api/v1/approvals/{approval_id}/approve").status_code == 404
+            assert client.post(f"/api/v1/approvals/{approval_id}/reject").status_code == 404
+            assert client.post(f"/api/v1/approvals/{approval_id}/execute").status_code == 404
+
+    def test_user_cannot_read_another_users_conversation(self, tmp_path: Any) -> None:
+        app = _make_app(tmp_path)
+        now = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="microseconds")
+        conversation_id = "conversation-user-a-0001"
+        with TestClient(app, raise_server_exceptions=False) as client:
+            with sqlite3.connect(app.state.settings.database_path) as connection:
+                connection.execute(
+                    """
+                    INSERT INTO conversations (
+                        conversation_id, owner_id, messages_json, deferred_calls_json,
+                        status, created_at, updated_at, version
+                    ) VALUES (?, ?, '[]', '[]', 'active', ?, ?, 1)
+                    """,
+                    (conversation_id, "user-0000000000000001", now, now),
+                )
+
+            app.dependency_overrides[get_current_user] = lambda: User(
+                user_id="user-0000000000000002", active=True, role="user"
+            )
+            response = client.get(f"/api/v1/chat/{conversation_id}")
+            assert response.status_code == 404
+            assert "user-0000000000000001" not in response.text
+
+    def test_database_role_is_authoritative_not_token_claim(self, tmp_path: Any) -> None:
+        app = _make_app(tmp_path)
+        with TestClient(app, raise_server_exceptions=False) as client:
+            jti = _seed_user_session(app, "role-user")
+            settings = app.state.settings
+            token = create_access_token(
+                user_id="role-user",
+                secret_key=settings.auth_secret_key,
+                algorithm=settings.auth_algorithm,
+                issuer=settings.auth_issuer,
+                audience=settings.auth_audience,
+                jti=jti,
+                extra_claims={"role": "admin"},
+            )
+            response = client.get(
+                "/api/v1/auth/me",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert response.status_code == 200
+            assert response.json()["role"] == "user"
 
 
 class TestUnauthenticatedAccess:
