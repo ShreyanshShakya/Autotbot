@@ -518,6 +518,40 @@ class TestGoogleOIDCServiceCallback:
             service._state_store.validate_and_consume_state(state, binding)  # noqa: SLF001
 
     @pytest.mark.asyncio
+    async def test_callback_rejects_missing_nonce_claim(self) -> None:
+        settings = self._make_settings()
+        service = GoogleOIDCService(settings)
+        binding = "browser-binding-no-nonce"
+        state = service._state_store.generate_state("user-no-nonce", binding)  # noqa: SLF001
+        service._state_store.generate_nonce(binding)  # noqa: SLF001
+
+        token_response = MagicMock()
+        token_response.status_code = 200
+        token_response.json.return_value = {
+            "access_token": "access-token",
+            "id_token": "fake-id-token",
+        }
+        identity_without_nonce = {
+            "iss": "https://accounts.google.com",
+            "aud": "test-client-id",
+            "sub": "google-sub-no-nonce",
+            "email": "user@example.com",
+            "email_verified": True,
+        }
+        with (
+            patch.object(
+                service._http_client, "post", new=AsyncMock(return_value=token_response)
+            ),
+            patch.object(
+                service, "_verify_id_token", new=AsyncMock(return_value=identity_without_nonce)
+            ),
+        ):
+            with pytest.raises(GoogleOAuthTokenError, match="missing nonce"):
+                await service.handle_callback(
+                    "auth-code", state, browser_binding_id=binding
+                )
+
+    @pytest.mark.asyncio
     async def test_callback_rejects_missing_browser_binding(self) -> None:
         settings = self._make_settings()
         service = GoogleOIDCService(settings)
