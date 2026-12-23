@@ -796,6 +796,64 @@ class TestCrossUserAccess:
             assert response.json()["role"] == "user"
 
 
+class TestOIDCSessionExchange:
+    """One-time Google handoff codes must create persistent sessions exactly once."""
+
+    def test_exchange_issues_session_and_replay_is_rejected(self, tmp_path: Any) -> None:
+        app = _make_app(tmp_path)
+        _seed_user_session(app, "google-login-user")
+
+        class _OneTimeStore:
+            def __init__(self) -> None:
+                self.available = True
+
+            async def consume(self, code: str) -> str | None:
+                if code != "valid-one-time-code" or not self.available:
+                    return None
+                self.available = False
+                return "google-login-user"
+
+        app.state.auth_handoff_store = _OneTimeStore()
+        with TestClient(app, raise_server_exceptions=False) as client:
+            response = client.post(
+                "/api/v1/auth/exchange",
+                json={"code": "valid-one-time-code"},
+            )
+            assert response.status_code == 200
+            assert response.headers["cache-control"] == "no-store"
+            token = response.json()["access_token"]
+
+            profile = client.get(
+                "/api/v1/auth/me",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert profile.status_code == 200
+            assert profile.json()["user_id"] == "google-login-user"
+
+            replay = client.post(
+                "/api/v1/auth/exchange",
+                json={"code": "valid-one-time-code"},
+            )
+            assert replay.status_code == 400
+            assert replay.json()["detail"] == "Authentication failed"
+
+    def test_exchange_rejects_unknown_handoff_code(self, tmp_path: Any) -> None:
+        app = _make_app(tmp_path)
+
+        class _EmptyStore:
+            async def consume(self, code: str) -> None:
+                return None
+
+        app.state.auth_handoff_store = _EmptyStore()
+        with TestClient(app, raise_server_exceptions=False) as client:
+            response = client.post(
+                "/api/v1/auth/exchange",
+                json={"code": "not-valid"},
+            )
+            assert response.status_code == 400
+            assert response.json()["detail"] == "Authentication failed"
+
+
 class TestUnauthenticatedAccess:
     """All protected endpoints must reject unauthenticated requests."""
 
