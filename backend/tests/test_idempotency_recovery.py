@@ -320,13 +320,6 @@ class TestIdempotencyConcurrency:
         than relying solely on HTTP status codes.
         """
 
-        from app.agent.llm_client import LLMClient, LLMResponse
-        from app.core.config import Settings
-        from app.main import create_app
-        from app.tools.registry import ToolRegistry
-
-        import asyncio
-
         registry = ToolRegistry()
         settings = Settings(
             database_path=str(tmp_path / "concurrent.db"),
@@ -395,13 +388,6 @@ class TestIdempotencyConcurrency:
         Verifies that payload-hash conflict detection prevents bypass even
         under concurrency, and that only one request executes.
         """
-
-        from app.agent.llm_client import LLMClient, LLMResponse
-        from app.core.config import Settings
-        from app.main import create_app
-        from app.tools.registry import ToolRegistry
-
-        import asyncio
 
         registry = ToolRegistry()
         settings = Settings(
