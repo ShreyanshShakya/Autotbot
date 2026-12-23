@@ -59,7 +59,13 @@ class SessionService:
         """
         return await self._repository.revoke_session(jti)
 
-    async def validate_session(self, jti: str, expected_user_id: str) -> None:
+    async def validate_session(
+        self,
+        jti: str,
+        expected_user_id: str,
+        *,
+        allow_revoked: bool = False,
+    ) -> None:
         """Validate a session against the expected user identity.
 
         Checks existence, revocation, expiry, and ownership. Raises
@@ -78,7 +84,7 @@ class SessionService:
         if session is None:
             raise AuthenticationError("Authentication failed")
 
-        if session["revoked_at"] is not None:
+        if session["revoked_at"] is not None and not allow_revoked:
             raise AuthenticationError("Authentication failed")
 
         expires_at_str = session["expires_at"]

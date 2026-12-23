@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from app.api.schemas import ErrorResponse
 from app.auth.dependency import (
     create_user_access_token,
-    get_current_session,
+    get_current_session_for_logout,
     get_current_user,
 )
 from app.auth.models import User
@@ -164,7 +164,7 @@ async def get_current_user_info(
 )
 async def logout(
     request: Request,
-    current_session: Annotated[Any, Depends(get_current_session)],
+    current_session: Annotated[Any, Depends(get_current_session_for_logout)],
 ) -> dict[str, str]:
     """Revoke the current bearer token's persistent session."""
     session_service = getattr(request.app.state, "session_service", None)

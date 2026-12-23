@@ -25,11 +25,13 @@ class AuthenticatedSession:
     jti: str
 
 
-async def get_current_session(
+async def _get_authenticated_session(
     request: Request,
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+    credentials: HTTPAuthorizationCredentials | None,
+    *,
+    allow_revoked: bool = False,
 ) -> AuthenticatedSession:
-    """Verify the bearer JWT and its persistent server-side session."""
+    """Verify a bearer JWT and its persisted session."""
     if credentials is None or not credentials.credentials:
         raise AuthenticationError("Authentication failed")
 
@@ -54,7 +56,11 @@ async def get_current_session(
     if session_service is None or user_repository is None:
         raise RuntimeError("Authentication services are not initialized")
 
-    await session_service.validate_session(token_data.jti, token_data.user_id)
+    await session_service.validate_session(
+        token_data.jti,
+        token_data.user_id,
+        allow_revoked=allow_revoked,
+    )
     user_record = await user_repository.get_by_user_id(token_data.user_id)
     if user_record is None or not user_record["active"] or not token_data.active:
         raise AuthenticationError("Authentication failed")
@@ -66,6 +72,21 @@ async def get_current_session(
     )
     return AuthenticatedSession(user=user, jti=token_data.jti)
 
+
+async def get_current_session(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+) -> AuthenticatedSession:
+    """Return a verified, non-revoked current session."""
+    return await _get_authenticated_session(request, credentials)
+
+
+async def get_current_session_for_logout(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+) -> AuthenticatedSession:
+    """Return a verified session for idempotent logout, even if already revoked."""
+    return await _get_authenticated_session(request, credentials, allow_revoked=True)
 
 async def get_current_user(
     session: Annotated[AuthenticatedSession, Depends(get_current_session)],
@@ -101,6 +122,7 @@ __all__ = [
     "create_access_token",
     "create_user_access_token",
     "get_current_session",
+    "get_current_session_for_logout",
     "get_current_user",
     "verify_access_token",
 ]
