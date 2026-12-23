@@ -29,6 +29,7 @@ import hmac
 import logging
 import secrets
 import time
+from urllib.parse import urlencode
 from typing import Any, cast
 
 import httpx
@@ -304,10 +305,7 @@ class GoogleOIDCService:
             "nonce": nonce,
         }
 
-        query_parts = []
-        for key, value in params.items():
-            query_parts.append(f"{key}={value}")
-        query = "&".join(query_parts)
+        query = urlencode(params)
 
         cookie_name = _derive_binding_cookie_name(state)
         return (
