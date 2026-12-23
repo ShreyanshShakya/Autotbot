@@ -5,24 +5,14 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 import jwt
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from app.auth.errors import AuthenticationError
 from app.auth.models import User, create_access_token, verify_access_token
 from app.core.config import Settings
 
 bearer_scheme = HTTPBearer(auto_error=False)
-
-
-class AuthenticationError(HTTPException):
-    """Raised when authentication credentials are missing or invalid."""
-
-    def __init__(self, detail: str, headers: dict[str, Any] | None = None) -> None:
-        super().__init__(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=detail,
-            headers=headers or {"WWW-Authenticate": 'Bearer realm="autobot"'},
-        )
 
 
 def get_current_user(
@@ -74,6 +64,7 @@ def create_user_access_token(
     user_id: str,
     settings: Settings,
     extra_claims: dict[str, Any] | None = None,
+    jti: str | None = None,
 ) -> str:
     """Create an access token for a user using application settings."""
     return create_access_token(
@@ -84,6 +75,7 @@ def create_user_access_token(
         issuer=settings.auth_issuer,
         audience=settings.auth_audience,
         extra_claims=extra_claims,
+        jti=jti,
     )
 
 

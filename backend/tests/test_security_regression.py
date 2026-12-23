@@ -6,6 +6,7 @@ effective against impersonation, bypass, and privilege escalation attacks.
 
 from __future__ import annotations
 
+import secrets
 from datetime import timedelta
 from typing import Any, Literal
 
@@ -171,6 +172,7 @@ class TestTokenValidation:
             expires_delta=timedelta(seconds=-1),  # already expired
             issuer=settings.auth_issuer,
             audience=settings.auth_audience,
+            jti=secrets.token_hex(16),
         )
 
         with TestClient(app, raise_server_exceptions=False) as client:
@@ -191,6 +193,7 @@ class TestTokenValidation:
             algorithm=settings.auth_algorithm,
             issuer=settings.auth_issuer,
             audience=settings.auth_audience,
+            jti=secrets.token_hex(16),
         )
 
         # Verify the token is rejected with a different secret
@@ -216,6 +219,7 @@ class TestTokenValidation:
             algorithm=settings.auth_algorithm,
             issuer="wrong-issuer",  # mismatched issuer
             audience=settings.auth_audience,
+            jti=secrets.token_hex(16),
         )
 
         with pytest.raises(InvalidIssuerError):
@@ -239,6 +243,7 @@ class TestTokenValidation:
             algorithm=settings.auth_algorithm,
             issuer=settings.auth_issuer,
             audience="wrong-audience",  # mismatched audience
+            jti=secrets.token_hex(16),
         )
 
         with pytest.raises(InvalidAudienceError):
@@ -264,6 +269,7 @@ class TestTokenValidation:
             issuer=settings.auth_issuer,
             audience=settings.auth_audience,
             active=False,
+            jti=secrets.token_hex(16),
         )
 
         with TestClient(app, raise_server_exceptions=False) as client:
@@ -286,6 +292,7 @@ class TestTokenValidation:
             algorithm=settings.auth_algorithm,
             issuer=settings.auth_issuer,
             audience=settings.auth_audience,
+            jti=secrets.token_hex(16),
         )
 
         with TestClient(app, raise_server_exceptions=False) as client:
@@ -300,8 +307,215 @@ class TestTokenValidation:
             # The JWT identity (user-a) should be used, not the caller-supplied user-b
             assert resp.status_code == 200
 
+    @pytest.mark.asyncio
+    async def test_jti_creation_and_extraction(self, tmp_path: Any) -> None:
+        """Valid jti is created and extracted from token."""
+        from app.auth.models import create_access_token, verify_access_token
 
-class TestCrossUserAccess:
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        jti = secrets.token_hex(16)
+        token = create_access_token(
+            user_id="test-user",
+            secret_key=settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+            issuer=settings.auth_issuer,
+            audience=settings.auth_audience,
+            jti=jti,
+        )
+        token_data = verify_access_token(
+            token=token,
+            secret_key=settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+            issuer=settings.auth_issuer,
+            audience=settings.auth_audience,
+        )
+        assert token_data.jti == jti
+
+    @pytest.mark.asyncio
+    async def test_jti_required_rejects_missing_jti(self, tmp_path: Any) -> None:
+        """require_jti=True rejects token without jti claim."""
+        from app.auth.models import create_access_token, verify_access_token
+
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        token = create_access_token(
+            user_id="test-user",
+            secret_key=settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+            issuer=settings.auth_issuer,
+            audience=settings.auth_audience,
+        )
+        from jwt import InvalidTokenError
+
+        with pytest.raises(InvalidTokenError):
+            verify_access_token(
+                token=token,
+                secret_key=settings.auth_secret_key,
+                algorithm=settings.auth_algorithm,
+                issuer=settings.auth_issuer,
+                audience=settings.auth_audience,
+                require_jti=True,
+            )
+
+    @pytest.mark.asyncio
+    async def test_jti_required_rejects_empty_jti(self, tmp_path: Any) -> None:
+        """require_jti=True rejects token with empty jti claim."""
+        from app.auth.models import create_access_token, verify_access_token
+
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        token = create_access_token(
+            user_id="test-user",
+            secret_key=settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+            issuer=settings.auth_issuer,
+            audience=settings.auth_audience,
+            jti="",
+        )
+        from jwt import InvalidTokenError
+
+        with pytest.raises(InvalidTokenError):
+            verify_access_token(
+                token=token,
+                secret_key=settings.auth_secret_key,
+                algorithm=settings.auth_algorithm,
+                issuer=settings.auth_issuer,
+                audience=settings.auth_audience,
+                require_jti=True,
+            )
+
+    @pytest.mark.asyncio
+    async def test_jti_required_rejects_non_string_jti(self, tmp_path: Any) -> None:
+        """require_jti=True rejects token with non-string jti claim."""
+        from app.auth.models import create_access_token, verify_access_token
+
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        token = create_access_token(
+            user_id="test-user",
+            secret_key=settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+            issuer=settings.auth_issuer,
+            audience=settings.auth_audience,
+            jti=12345,
+        )
+        from jwt import InvalidTokenError
+
+        with pytest.raises(InvalidTokenError):
+            verify_access_token(
+                token=token,
+                secret_key=settings.auth_secret_key,
+                algorithm=settings.auth_algorithm,
+                issuer=settings.auth_issuer,
+                audience=settings.auth_audience,
+                require_jti=True,
+            )
+
+    @pytest.mark.asyncio
+    async def test_jti_required_rejects_malformed_jti(self, tmp_path: Any) -> None:
+        """require_jti=True rejects token with malformed jti claim."""
+        from app.auth.models import create_access_token, verify_access_token
+
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        token = create_access_token(
+            user_id="test-user",
+            secret_key=settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+            issuer=settings.auth_issuer,
+            audience=settings.auth_audience,
+            jti="not-hex",
+        )
+        from jwt import InvalidTokenError
+
+        with pytest.raises(InvalidTokenError):
+            verify_access_token(
+                token=token,
+                secret_key=settings.auth_secret_key,
+                algorithm=settings.auth_algorithm,
+                issuer=settings.auth_issuer,
+                audience=settings.auth_audience,
+                require_jti=True,
+            )
+
+    @pytest.mark.asyncio
+    async def test_jti_not_required_without_jti(self, tmp_path: Any) -> None:
+        """Token without jti is verifiable when require_jti=False."""
+        from app.auth.models import create_access_token, verify_access_token
+
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        token = create_access_token(
+            user_id="test-user",
+            secret_key=settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+            issuer=settings.auth_issuer,
+            audience=settings.auth_audience,
+        )
+        token_data = verify_access_token(
+            token=token,
+            secret_key=settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+            issuer=settings.auth_issuer,
+            audience=settings.auth_audience,
+            require_jti=False,
+        )
+        assert token_data.jti is None
+
+    @pytest.mark.asyncio
+    async def test_extra_claims_cannot_override_jti(self, tmp_path: Any) -> None:
+        """extra_claims cannot override jti claim."""
+        from app.auth.models import create_access_token
+
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        jti = secrets.token_hex(16)
+        with pytest.raises(ValueError, match="cannot override reserved claims"):
+            create_access_token(
+                user_id="test-user",
+                secret_key=settings.auth_secret_key,
+                algorithm=settings.auth_algorithm,
+                issuer=settings.auth_issuer,
+                audience=settings.auth_audience,
+                jti=jti,
+                extra_claims={"jti": "different-jti"},
+            )
+
+    @pytest.mark.asyncio
+    async def test_extra_claims_cannot_override_sub(self, tmp_path: Any) -> None:
+        """extra_claims cannot override sub claim."""
+        from app.auth.models import create_access_token
+
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        with pytest.raises(ValueError, match="cannot override reserved claims"):
+            create_access_token(
+                user_id="original-user",
+                secret_key=settings.auth_secret_key,
+                algorithm=settings.auth_algorithm,
+                issuer=settings.auth_issuer,
+                audience=settings.auth_audience,
+                extra_claims={"sub": "other-user"},
+            )
+
+    @pytest.mark.asyncio
+    async def test_extra_claims_cannot_override_iat(self, tmp_path: Any) -> None:
+        """extra_claims cannot override iat claim."""
+        from app.auth.models import create_access_token
+
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        with pytest.raises(ValueError, match="cannot override reserved claims"):
+            create_access_token(
+                user_id="test-user",
+                secret_key=settings.auth_secret_key,
+                algorithm=settings.auth_algorithm,
+                issuer=settings.auth_issuer,
+                audience=settings.auth_audience,
+                extra_claims={"iat": 0},
+            )
+
     """Cross-user access to approvals and conversations must be blocked."""
 
     def test_user_cannot_access_another_users_approval(self, tmp_path: Any) -> None:

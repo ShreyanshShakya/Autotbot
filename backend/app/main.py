@@ -16,6 +16,7 @@ from app.api.routes.health import router as health_router
 from app.approval.deferred_service import DeferredExecutionService
 from app.approval.execution import ExecutionCoordinator
 from app.approval.service import ApprovalService
+from app.auth.oidc import GoogleOIDCService
 from app.core.config import Settings, get_settings, validate_critical_config
 from app.database import Database
 from app.integrations.google.credentials import (
@@ -120,6 +121,22 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.connection_repository = connection_repository
         app.state.oauth_service = oauth_service
         app.state.token_manager = token_manager
+
+        # Initialize Google OIDC service and user repository (Phase 1B)
+        oidc_service = None
+        user_repository = None
+        try:
+            from app.repositories.user_repository import UserRepository
+
+            user_repository = UserRepository(database)
+            oidc_service = GoogleOIDCService(settings)
+        except Exception:
+            # OIDC service initialization failure must not block startup;
+            # the /auth/google/* endpoints will return 500 if uninitialized.
+            pass
+
+        app.state.user_repository = user_repository
+        app.state.oidc_service = oidc_service
 
         yield
     finally:

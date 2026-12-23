@@ -11,7 +11,7 @@ from app.database.exceptions import DatabaseError, DatabaseInitializationError
 from app.database.serialization import serialize_timestamp, utc_now
 from app.database.transaction import transaction
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 11
 
 _CREATE_MIGRATIONS_TABLE = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -121,6 +121,43 @@ ON idempotency_keys (status)
 _IDEMPOTENCY_ERROR_MESSAGE_COLUMN = (
     "ALTER TABLE idempotency_keys ADD COLUMN error_message TEXT"
 )
+
+_CREATE_USERS_TABLE = """
+CREATE TABLE IF NOT EXISTS users (
+    user_id TEXT PRIMARY KEY,
+    google_sub TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    role TEXT NOT NULL DEFAULT 'user',
+    created_at TEXT NOT NULL,
+    CHECK (length(trim(user_id)) > 0),
+    CHECK (length(trim(google_sub)) > 0),
+    CHECK (length(trim(email)) > 0)
+)
+"""
+
+_CREATE_USER_SESSIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS user_sessions (
+    jti TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    CHECK (length(trim(jti)) > 0),
+    CHECK (length(trim(user_id)) > 0),
+    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE NO ACTION
+)
+"""
+
+_CREATE_USER_SESSIONS_USER_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user
+ON user_sessions (user_id)
+"""
+
+_CREATE_USER_SESSIONS_EXPIRES_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_user_sessions_expires_at
+ON user_sessions (expires_at)
+"""
 
 _CREATE_CONVERSATIONS_TABLE = """
 CREATE TABLE IF NOT EXISTS conversations (
@@ -401,6 +438,20 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=9,
         name="add error_message column to idempotency keys for failure classification",
         statements=(_IDEMPOTENCY_ERROR_MESSAGE_COLUMN,),
+    ),
+    Migration(
+        version=10,
+        name="add users table for Google OIDC identity provisioning",
+        statements=(_CREATE_USERS_TABLE,),
+    ),
+    Migration(
+        version=11,
+        name="add user_sessions table for persistent server-side sessions",
+        statements=(
+            _CREATE_USER_SESSIONS_TABLE,
+            _CREATE_USER_SESSIONS_USER_INDEX,
+            _CREATE_USER_SESSIONS_EXPIRES_INDEX,
+        ),
     ),
 )
 

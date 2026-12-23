@@ -63,7 +63,7 @@ class Settings(BaseSettings):
     auth_issuer: str = Field(default="autobot", description="JWT issuer claim")
     auth_audience: str = Field(default="autobot-api", description="JWT audience claim")
 
-    # Google OAuth Configuration
+    # Google OAuth Configuration (Workspace integration, M2)
     google_oauth_client_id: str = Field(
         default="",
         description="Google OAuth 2.0 client ID",
@@ -96,6 +96,24 @@ class Settings(BaseSettings):
         ge=1,
         le=300,
         description="Google API request timeout in seconds",
+    )
+
+    # Google OIDC Configuration (Autobot login, Phase 1B)
+    google_oidc_client_id: str = Field(
+        default="",
+        description="Google OpenID Connect client ID",
+    )
+    google_oidc_client_secret: str = Field(
+        default="",
+        description="Google OpenID Connect client secret",
+    )
+    google_oidc_redirect_uri: str = Field(
+        default="",
+        description="Google OpenID Connect redirect URI",
+    )
+    google_oidc_issuer: str = Field(
+        default="https://accounts.google.com",
+        description="Google OpenID Connect issuer",
     )
 
     @property
@@ -139,6 +157,16 @@ class Settings(BaseSettings):
     def google_encryption_key_is_insecure(self) -> bool:
         """Whether the encryption key is the insecure development default."""
         return self.google_credential_encryption_key == "dev-insecure-encryption-key-change-me"
+
+    @property
+    def google_oidc_configured(self) -> bool:
+        """Whether Google OIDC client credentials are configured."""
+        return bool(
+            self.google_oidc_client_id
+            and self.google_oidc_client_id.strip()
+            and self.google_oidc_client_secret
+            and self.google_oidc_client_secret.strip()
+        )
 
 
 @lru_cache

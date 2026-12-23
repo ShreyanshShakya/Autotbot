@@ -219,6 +219,8 @@ class TestOpenAPIContract:
         document = response.json()
         paths = document["paths"]
         assert set(paths) == {
+            "/api/v1/auth/google/authorize",
+            "/api/v1/auth/google/callback",
             "/api/v1/auth/me",
             "/api/v1/auth/token",
             "/api/v1/chat",

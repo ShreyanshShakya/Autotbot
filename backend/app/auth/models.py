@@ -33,6 +33,7 @@ class TokenData(BaseModel):
     issuer: str | None = Field(default=None, description="JWT issuer claim")
     audience: str | None = Field(default=None, description="JWT audience claim")
     expires_at: datetime | None = Field(default=None, description="Token expiry timestamp")
+    jti: str | None = Field(default=None, description="JWT ID claim")
 
 
 def create_access_token(
@@ -45,6 +46,7 @@ def create_access_token(
     audience: str | None = None,
     active: bool | None = None,
     extra_claims: dict[str, Any] | None = None,
+    jti: str | None = None,
 ) -> str:
     """Create a signed JWT access token for an authenticated user.
 
@@ -57,6 +59,7 @@ def create_access_token(
         audience: Optional audience claim override.
         active: Optional active status claim.
         extra_claims: Additional claims to include in the token.
+        jti: Optional JWT ID claim. Must not be overridden by extra_claims.
 
     Returns:
         Encoded JWT access token string.
@@ -77,8 +80,20 @@ def create_access_token(
         payload["iss"] = issuer
     if audience is not None:
         payload["aud"] = audience
+
+    # Reject reserved claims in extra_claims to prevent overriding security-critical fields.
+    _RESERVED_CLAIMS = {"sub", "iat", "exp", "iss", "aud", "active", "jti"}
     if extra_claims:
+        conflicting = set(extra_claims.keys()) & _RESERVED_CLAIMS
+        if conflicting:
+            raise ValueError(
+                f"extra_claims cannot override reserved claims: {sorted(conflicting)}"
+            )
         payload.update(extra_claims)
+
+    # jti is applied last so it can never be overridden by extra_claims.
+    if jti is not None:
+        payload["jti"] = jti
 
     return jwt.encode(payload, secret_key, algorithm=algorithm)
 
@@ -90,6 +105,7 @@ def verify_access_token(
     algorithm: str = "HS256",
     issuer: str | None = None,
     audience: str | None = None,
+    require_jti: bool = False,
 ) -> TokenData:
     """Verify and decode a JWT access token.
 
@@ -99,13 +115,15 @@ def verify_access_token(
         algorithm: Expected JWT signing algorithm.
         issuer: Expected issuer claim (enforced when provided).
         audience: Expected audience claim (enforced when provided).
+        require_jti: When True, reject tokens without a valid jti claim.
 
     Returns:
         Decoded :class:`TokenData`.
 
     Raises:
         jwt.ExpiredSignatureError: When the token has expired.
-        jwt.InvalidTokenError: When the token is malformed or invalid.
+        jwt.InvalidTokenError: When the token is malformed or invalid,
+            or when require_jti=True and the token lacks a valid jti.
         jwt.InvalidIssuerError: When the issuer claim does not match.
         jwt.InvalidAudienceError: When the audience claim does not match.
     """
@@ -130,6 +148,13 @@ def verify_access_token(
     if not user_id or not isinstance(user_id, str):
         raise jwt.InvalidTokenError("Token missing subject claim")
 
+    if require_jti:
+        jti = decoded.get("jti")
+        if not jti or not isinstance(jti, str):
+            raise jwt.InvalidTokenError("Token missing jti claim")
+        if len(jti) != 32 or not all(c in "0123456789abcdef" for c in jti):
+            raise jwt.InvalidTokenError("Token has invalid jti claim")
+
     expires_at: datetime | None = None
     exp = decoded.get("exp")
     if exp is not None:
@@ -141,4 +166,5 @@ def verify_access_token(
         issuer=decoded.get("iss"),
         audience=decoded.get("aud"),
         expires_at=expires_at,
+        jti=decoded.get("jti"),
     )

@@ -1,15 +1,31 @@
-"""Authentication HTTP routes."""
+"""Authentication HTTP routes.
+
+Provides development-only JWT issuance, current-user lookup, and Google
+OpenID Connect Authorization Code Flow for Autobot login.
+"""
 
 from __future__ import annotations
 
+import logging
 from typing import Annotated, Any
-
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.api.schemas import ErrorResponse
 from app.auth.dependency import create_user_access_token, get_current_user
 from app.auth.models import User
+from app.auth.oidc import (
+    GoogleOIDCService,
+    get_binding_cookie_name,
+)
+from app.auth.oidc import _STATE_TTL_SECONDS
 from app.core.config import Settings, get_settings
+from app.integrations.google.exceptions import (
+    GoogleOAuthStateError,
+    GoogleOAuthTokenError,
+)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -98,6 +114,195 @@ async def get_current_user_info(
         "issuer": settings.auth_issuer,
         "audience": settings.auth_audience,
     }
+
+
+@router.get(
+    "/google/authorize",
+    status_code=status.HTTP_302_FOUND,
+    summary="Initiate Google OIDC authorization",
+    description=(
+        "Redirect the user to Google's OpenID Connect authorization endpoint. "
+        "A per-flow browser-binding identifier is set in a Secure, HttpOnly, "
+        "SameSite=Lax cookie named deterministically from the authorization "
+        "state, so concurrent login flows in the same browser never collide."
+    ),
+    responses={
+        302: {"description": "Redirect to Google authorization endpoint"},
+        500: {
+            "model": dict[str, str],
+            "description": "Google OIDC not configured",
+        },
+    },
+)
+async def authorize_google_oidc(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> RedirectResponse:
+    """Initiate the Google OpenID Connect Authorization Code Flow.
+
+    Redirects the user to Google's authorization endpoint with
+    ``response_type=code``, ``scope=openid email``, a cryptographically
+    secure state, and a cryptographically secure nonce. A per-flow
+    browser-binding identifier is set in a cookie whose name is derived
+    from the state, binding the callback to the initiating browser flow.
+    """
+    oidc_service = getattr(request.app.state, "oidc_service", None)
+    if oidc_service is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Google OIDC service is not initialized",
+        )
+
+    # The state binds the authorization request to the login flow. Since no
+    # Autobot user is authenticated yet, correlation between authorize and
+    # callback is via the per-flow browser-binding cookie, not a user
+    # identity.
+    bind_user_id = "oidc-unauthenticated"
+    auth_url, browser_binding_id, cookie_name = oidc_service.build_authorization_url(
+        bind_user_id,
+        redirect_uri=settings.google_oidc_redirect_uri,
+    )
+
+    # Configure Secure flag: True for production/staging (HTTPS), False for
+    # local development over HTTP.
+    secure = settings.app_env != "development"
+
+    response = RedirectResponse(url=auth_url, status_code=status.HTTP_302_FOUND)
+    response.set_cookie(
+        cookie_name,
+        browser_binding_id,
+        secure=secure,
+        httponly=True,
+        samesite="lax",
+        path="/",
+        max_age=_STATE_TTL_SECONDS,
+    )
+    return response
+
+
+@router.get(
+    "/google/callback",
+    status_code=status.HTTP_200_OK,
+    summary="Handle Google OIDC callback",
+    description=(
+        "Handle the OIDC callback from Google after the user authorizes "
+        "access. Validates the per-flow browser-binding cookie, state, "
+        "and nonce, exchanges the authorization code for tokens, verifies "
+        "the ID token, and provisions or returns the internal Autobot user "
+        "identity. The per-flow cookie is deleted after processing."
+    ),
+    responses={
+        200: {"description": "Google identity verified"},
+        400: {
+            "model": dict[str, str],
+            "description": "Authentication failed",
+        },
+        500: {
+            "model": dict[str, str],
+            "description": "Internal server error",
+        },
+    },
+)
+async def oidc_callback(
+    request: Request,
+    code: str = Query(..., description="Authorization code from Google"),
+    state: str = Query(..., description="State parameter from Google callback"),
+) -> Any:
+    """Handle the Google OIDC callback.
+
+    Validates the per-flow browser-binding cookie (derived from state),
+    state token (CSRF protection), exchanges the authorization code for
+    tokens, verifies the ID token signature and claims using Google's
+    published JWKS, and provisions or returns the internal Autobot user.
+    The per-flow browser-binding cookie is deleted after processing,
+    whether the callback succeeds or fails.
+    """
+    oidc_service = getattr(request.app.state, "oidc_service", None)
+    user_repository = getattr(request.app.state, "user_repository", None)
+    if oidc_service is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Google OIDC service is not initialized",
+        )
+    if user_repository is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="User repository is not initialized",
+        )
+
+    # Derive the per-flow cookie name from the state and look up the
+    # browser-binding cookie. Reject if missing.
+    cookie_name = get_binding_cookie_name(state)
+    browser_binding_id = request.cookies.get(cookie_name)
+    if not browser_binding_id:
+        response = JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"detail": "Authentication failed"},
+        )
+        response.delete_cookie(cookie_name, path="/")
+        return response
+
+    try:
+        identity = await oidc_service.handle_callback(
+            code,
+            state,
+            browser_binding_id=browser_binding_id,
+        )
+    except (GoogleOAuthStateError, GoogleOAuthTokenError):
+        # Expected authentication failures (invalid state, nonce mismatch,
+        # bad token, etc.) return a safe generic 400. Log sanitized
+        # details server-side; never echo codes or tokens.
+        logger.warning("OIDC callback authentication failed")
+        response = JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"detail": "Authentication failed"},
+        )
+        response.delete_cookie(cookie_name, path="/")
+        return response
+    except Exception:
+        # Unexpected internal errors (database, programming, infrastructure)
+        # are not authentication failures — return 500 so they can be
+        # diagnosed separately from client-caused 400s.
+        logger.exception("Unexpected error during OIDC callback")
+        response = JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": "Internal server error"},
+        )
+        response.delete_cookie(cookie_name, path="/")
+        return response
+
+    # L1: Check existing user's active status. Reject inactive accounts
+    # with the same generic 400 as any other authentication failure, so
+    # the client cannot distinguish an inactive account from an invalid
+    # state or token.
+    existing_user_id = await user_repository.get_by_google_sub(identity["google_sub"])
+    if existing_user_id is not None:
+        user_record = await user_repository.get_by_user_id(existing_user_id)
+        if user_record is not None and not user_record.get("active", True):
+            response = JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"detail": "Authentication failed"},
+            )
+            response.delete_cookie(cookie_name, path="/")
+            return response
+        user_id = existing_user_id
+    else:
+        user_id = await user_repository.create_user(
+            identity["google_sub"],
+            identity["google_email"],
+        )
+
+    response = JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content={
+            "status": "verified",
+            "user_id": user_id,
+            "google_sub": identity["google_sub"],
+            "google_email": identity["google_email"],
+        },
+    )
+    response.delete_cookie(cookie_name, path="/")
+    return response
 
 
 __all__ = ["router"]
