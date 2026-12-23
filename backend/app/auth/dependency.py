@@ -88,6 +88,7 @@ async def get_current_session_for_logout(
     """Return a verified session for idempotent logout, even if already revoked."""
     return await _get_authenticated_session(request, credentials, allow_revoked=True)
 
+
 async def get_current_user(
     session: Annotated[AuthenticatedSession, Depends(get_current_session)],
 ) -> User:

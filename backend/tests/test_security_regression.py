@@ -154,7 +154,6 @@ class TestAuthTokenImpersonation:
             assert resp.status_code == 422
 
 
-
 class TestPersistentSessionLogout:
     """Logout revokes the current server-side session."""
 
@@ -383,7 +382,6 @@ class TestTokenValidation:
                 headers={"Authorization": f"Bearer {inactive_token}"},
             )
             assert resp.status_code == 401
-
 
     def test_valid_persistent_session_authenticates(self, tmp_path: Any) -> None:
         """A signed token with an active persistent session authenticates."""

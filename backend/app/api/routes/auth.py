@@ -21,11 +21,7 @@ from app.auth.dependency import (
     get_current_user,
 )
 from app.auth.models import User
-from app.auth.oidc import (
-    GoogleOIDCService,
-    get_binding_cookie_name,
-)
-from app.auth.oidc import _STATE_TTL_SECONDS
+from app.auth.oidc import _STATE_TTL_SECONDS, get_binding_cookie_name
 from app.core.config import Settings, get_settings
 from app.integrations.google.exceptions import (
     GoogleOAuthStateError,
@@ -199,7 +195,7 @@ async def logout(
 )
 async def authorize_google_oidc(
     request: Request,
-    settings: Settings = Depends(get_settings),
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> RedirectResponse:
     """Initiate the Google OpenID Connect Authorization Code Flow.
 
