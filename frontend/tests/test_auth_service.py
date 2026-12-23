@@ -474,17 +474,59 @@ def test_other_errors_do_not_clear_session() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_logout_is_no_op_at_http_level() -> None:
-    """AuthService.logout() makes no HTTP call (backend has no revocation)."""
+def test_logout_revokes_server_session() -> None:
+    """AuthService.logout() calls the backend revocation endpoint."""
+    requests: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        raise AssertionError("logout should not make any HTTP request")
+        requests.append(request.url.path)
+        assert request.method == "POST"
+        assert request.headers["authorization"] == "Bearer session-token"
+        return httpx.Response(200, json={"status": "revoked"}, request=request)
 
     client = _make_client_with_handler(handler)
     service = AuthService(client)
+    service.logout("session-token")
+    assert requests == ["/api/v1/auth/logout"]
 
-    # Should not raise (no HTTP call made).
-    service.logout()
+
+def test_google_handoff_exchange_verifies_identity() -> None:
+    """A one-time Google code is exchanged and the returned token is verified."""
+    requests: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        if request.url.path == "/api/v1/auth/exchange":
+            assert request.method == "POST"
+            assert request.read() == b'{"code":"one-time-code"}'
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "session-token",
+                    "token_type": "bearer",
+                    "expires_in": 1800,
+                },
+                request=request,
+            )
+        if request.url.path == "/api/v1/auth/me":
+            assert request.headers["authorization"] == "Bearer session-token"
+            return httpx.Response(
+                200,
+                json={
+                    "user_id": "google-user",
+                    "active": True,
+                    "role": "user",
+                },
+                request=request,
+            )
+        return httpx.Response(404, request=request)
+
+    client = _make_client_with_handler(handler)
+    result = AuthService(client).exchange_google_code("one-time-code")
+    assert result.access_token == "session-token"
+    assert result.user_id == "google-user"
+    assert result.expires_in == 1800
+    assert requests == ["/api/v1/auth/exchange", "/api/v1/auth/me"]
 
 
 __all__ = []
