@@ -113,6 +113,16 @@ class TestAuthTokenImpersonation:
             assert resp.status_code == 200
             body = resp.json()
             assert "access_token" in body
+            assert body["token_type"] == "bearer"
+            assert body["expires_in"] == app.state.settings.auth_access_token_expire_minutes * 60
+
+            # The development token must be backed by a persisted session.
+            me = client.get(
+                "/api/v1/auth/me",
+                headers={"Authorization": f"Bearer {body['access_token']}"},
+            )
+            assert me.status_code == 200
+            assert me.json()["user_id"] == "test-user-0000000000000001"
 
     def test_token_issuance_disabled_in_production(self, tmp_path: Any) -> None:
         """In production, the token endpoint must return 403 to prevent

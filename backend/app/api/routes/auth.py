@@ -9,11 +9,13 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
+
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.api.schemas import ErrorResponse
 from app.auth.dependency import (
+    AuthenticatedSession,
     create_user_access_token,
     get_current_session_for_logout,
     get_current_user,
@@ -151,7 +153,6 @@ async def get_current_user_info(
     }
 
 
-
 @router.post(
     "/logout",
     status_code=status.HTTP_200_OK,
@@ -164,7 +165,7 @@ async def get_current_user_info(
 )
 async def logout(
     request: Request,
-    current_session: Annotated[Any, Depends(get_current_session_for_logout)],
+    current_session: Annotated[AuthenticatedSession, Depends(get_current_session_for_logout)],
 ) -> dict[str, str]:
     """Revoke the current bearer token's persistent session."""
     session_service = getattr(request.app.state, "session_service", None)
