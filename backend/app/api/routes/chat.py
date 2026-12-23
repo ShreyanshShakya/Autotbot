@@ -26,7 +26,10 @@ from app.approval.service import ApprovalService
 from app.auth.dependency import get_current_user
 from app.auth.models import User
 from app.core.config import Settings, get_settings
-from app.core.exceptions import ReconciliationRequiredError
+from app.core.exceptions import (
+    ConfirmedNoSideEffectError,
+    ReconciliationRequiredError,
+)
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.idempotency_repository import (
     IdempotencyRepository,
@@ -137,6 +140,7 @@ async def _chat_handler(
     conversation_id = body.get("conversation_id")
 
     # Idempotency: check if this exact request was already processed.
+    key_claimed = False
     if idempotency_key is not None:
         request_hash = compute_request_hash(
             "POST", "/api/v1/chat", {"message": message, "conversation_id": conversation_id}
@@ -150,6 +154,7 @@ async def _chat_handler(
         if existing is not None:
             existing_hash = existing.get("request_hash")
             existing_status = existing.get("status")
+            existing_error_message = existing.get("error_message")
             existing_response = existing.get("response_json")
             if existing_hash == request_hash and existing_status == "completed":
                 # Same key + same payload + completed → replay cached response.
@@ -157,112 +162,150 @@ async def _chat_handler(
                     existing_response is not None
                 ), "Completed idempotency record must have a response payload"
                 return cast(dict[str, Any], existing_response)
-            # Same key + different payload, or in progress → HTTP 409.
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Idempotency key already in use with different payload or in progress",
-            )
-
-        # Atomically claim the key before executing the orchestrator.
-        # This prevents concurrent duplicate execution of the same key.
-        claimed = await idempotency_repository.claim(
-            idempotency_key, current_user.user_id, request_hash
-        )
-        if not claimed:
-            # Another request won the claim between our check and claim.
-            # Re-check to see if we can return a cached response.
-            existing = await idempotency_repository.get_by_key_and_owner(
-                idempotency_key, current_user.user_id
-            )
             if (
-                existing
-                and existing.get("request_hash") == request_hash
-                and existing.get("status") == "completed"
+                existing_hash == request_hash
+                and existing_status == "failed"
+                and existing_error_message == "confirmed_no_side_effect"
             ):
-                existing_response = existing.get("response_json")
-                assert (
-                    existing_response is not None
-                ), "Completed idempotency record must have a response payload"
-                return cast(dict[str, Any], existing_response)
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Request already in progress",
+                # Same key + same payload + confirmed no-side-effect failure
+                # → reclaim for safe retry. The previous attempt is known to
+                # have produced no side effects.
+                reclaimed = await idempotency_repository.reclaim_failed(
+                    idempotency_key, current_user.user_id, request_hash
+                )
+                if reclaimed:
+                    # Key is now IN_PROGRESS and owned by this caller.
+                    # Skip the claim() below and proceed to execute.
+                    key_claimed = True
+                else:
+                    # Another worker reclaimed it first; re-check for a
+                    # completed cached response.
+                    existing = await idempotency_repository.get_by_key_and_owner(
+                        idempotency_key, current_user.user_id
+                    )
+                    if (
+                        existing
+                        and existing.get("request_hash") == request_hash
+                        and existing.get("status") == "completed"
+                    ):
+                        existing_response = existing.get("response_json")
+                        assert (
+                            existing_response is not None
+                        ), "Completed idempotency record must have a response payload"
+                        return cast(dict[str, Any], existing_response)
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Request already in progress",
+                    )
+            # Same key + different payload, ambiguous failure, or in progress → HTTP 409.
+            if not key_claimed:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Idempotency key already in use with different payload or in progress",
+                )
+
+        if not key_claimed:
+            # Atomically claim the key before executing the orchestrator.
+            # This prevents concurrent duplicate execution of the same key.
+            claimed = await idempotency_repository.claim(
+                idempotency_key, current_user.user_id, request_hash
             )
+            if not claimed:
+                # Another request won the claim between our check and claim.
+                # Re-check to see if we can return a cached response.
+                existing = await idempotency_repository.get_by_key_and_owner(
+                    idempotency_key, current_user.user_id
+                )
+                if (
+                    existing
+                    and existing.get("request_hash") == request_hash
+                    and existing.get("status") == "completed"
+                ):
+                    existing_response = existing.get("response_json")
+                    assert (
+                        existing_response is not None
+                    ), "Completed idempotency record must have a response payload"
+                    return cast(dict[str, Any], existing_response)
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Request already in progress",
+                )
+            key_claimed = True
 
-    # Load or create conversation.
-    if conversation_id is not None:
-        conversation = await conversation_repository.get_conversation(
-            conversation_id, owner_id=current_user.user_id
-        )
-        if conversation is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Conversation not found or not owned by you",
+    try:
+        # Load or create conversation.
+        if conversation_id is not None:
+            conversation = await conversation_repository.get_conversation(
+                conversation_id, owner_id=current_user.user_id
             )
-    else:
-        conversation = await conversation_repository.create_conversation(
-            owner_id=current_user.user_id
-        )
-        conversation_id = conversation.conversation_id
+            if conversation is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Conversation not found or not owned by you",
+                )
+        else:
+            conversation = await conversation_repository.create_conversation(
+                owner_id=current_user.user_id
+            )
+            conversation_id = conversation.conversation_id
 
-    # Append user message to conversation.
-    conversation = await conversation_repository.append_message(
-        conversation_id=conversation_id,
-        owner_id=current_user.user_id,
-        role="user",
-        content=message,
-        expected_version=conversation.version,
-    )
-
-    # Resume eligible deferred READ + NONE calls from previous batches.
-    # Deferred calls execute only after their associated approval batch
-    # reaches terminal success (all approved + completed). Fail closed.
-    deferred_execution_results: list[dict[str, Any]] = []
-    if conversation.deferred_calls:
-        (
-            _,
-            deferred_execution_results,
-        ) = await deferred_execution_service.resume_eligible_deferred_calls(
-            conversation_id=conversation_id,
-            owner_id=current_user.user_id,
-        )
-
-    # Append tool result messages for successfully executed deferred calls.
-    for exec_result in deferred_execution_results:
+        # Append user message to conversation.
         conversation = await conversation_repository.append_message(
             conversation_id=conversation_id,
             owner_id=current_user.user_id,
-            role="tool",
-            tool_call_id=exec_result["tool_call_id"],
-            content=json.dumps(
-                {
-                    "success": exec_result["success"],
-                    "data": exec_result["data"],
-                    "error": exec_result["error"],
-                    "tool_name": exec_result["tool_name"],
-                    "deferred_executed": exec_result["deferred_executed"],
-                }
-            ),
+            role="user",
+            content=message,
             expected_version=conversation.version,
         )
 
-    # Generate a batch ID for correlating deferred calls with approvals
-    # from this request's LLM tool-call batch.
-    batch_id = uuid4().hex[:16]
+        # Resume eligible deferred READ + NONE calls from previous batches.
+        # Deferred calls execute only after their associated approval batch
+        # reaches terminal success (all approved + completed). Fail closed.
+        deferred_execution_results: list[dict[str, Any]] = []
+        if conversation.deferred_calls:
+            (
+                _,
+                deferred_execution_results,
+            ) = await deferred_execution_service.resume_eligible_deferred_calls(
+                conversation_id=conversation_id,
+                owner_id=current_user.user_id,
+            )
 
-    # Build conversation history for the orchestrator.
-    conversation_history = [
-        {
-            "role": m.role,
-            "content": m.content,
-            "tool_calls": m.tool_calls,
-            "tool_call_id": m.tool_call_id,
-        }
-        for m in conversation.messages
-    ]
+        # Append tool result messages for successfully executed deferred calls.
+        for exec_result in deferred_execution_results:
+            conversation = await conversation_repository.append_message(
+                conversation_id=conversation_id,
+                owner_id=current_user.user_id,
+                role="tool",
+                tool_call_id=exec_result["tool_call_id"],
+                content=json.dumps(
+                    {
+                        "success": exec_result["success"],
+                        "data": exec_result["data"],
+                        "error": exec_result["error"],
+                        "tool_name": exec_result["tool_name"],
+                        "deferred_executed": exec_result["deferred_executed"],
+                    }
+                ),
+                expected_version=conversation.version,
+            )
 
-    # Invoke the orchestrator with the batch ID for deferred-call correlation.
-    try:
+        # Generate a batch ID for correlating deferred calls with approvals
+        # from this request's LLM tool-call batch.
+        batch_id = uuid4().hex[:16]
+
+        # Build conversation history for the orchestrator.
+        conversation_history = [
+            {
+                "role": m.role,
+                "content": m.content,
+                "tool_calls": m.tool_calls,
+                "tool_call_id": m.tool_call_id,
+            }
+            for m in conversation.messages
+        ]
+
+        # Invoke the orchestrator with the batch ID for deferred-call correlation.
         result: AgentResult = await orchestrator.execute(
             user_message=message,
             conversation_history=conversation_history,
@@ -270,11 +313,35 @@ async def _chat_handler(
             batch_id=batch_id,
         )
     except ReconciliationRequiredError:
-        # Ambiguous external write: mark idempotency key as failed so it can
-        # be retried. Do not mark as completed — the external outcome is
-        # uncertain and must not be silently replayed.
+        # Ambiguous external write: mark idempotency key as failed with a
+        # reconciliation-required error message. The key remains blocked from
+        # replay until manual reconciliation; it is NOT safely retryable.
         if idempotency_key is not None:
-            await idempotency_repository.fail(idempotency_key, current_user.user_id, request_hash)
+            await idempotency_repository.fail(
+                idempotency_key, current_user.user_id, request_hash,
+                error_message="reconciliation_required",
+            )
+        raise
+    except ConfirmedNoSideEffectError:
+        # Confirmed pre-execution failure: no side effects occurred, so the
+        # key can be reclaimed for safe retry on a subsequent request.
+        if idempotency_key is not None:
+            await idempotency_repository.fail(
+                idempotency_key, current_user.user_id, request_hash,
+                error_message="confirmed_no_side_effect",
+            )
+        raise
+    except Exception as exc:
+        # Unexpected exception after the key was claimed: mark as failed with
+        # the exception type as the error message. This prevents the record
+        # from remaining permanently in_progress. The outcome is ambiguous
+        # (side effects may or may not have occurred), so the record remains
+        # blocked from replay.
+        if idempotency_key is not None:
+            await idempotency_repository.fail(
+                idempotency_key, current_user.user_id, request_hash,
+                error_message=f"unexpected:{type(exc).__name__}",
+            )
         raise
 
     # Persist newly generated deferred calls from the orchestrator.

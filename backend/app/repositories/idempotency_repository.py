@@ -150,7 +150,8 @@ class IdempotencyRepository(BaseRepository):
             async with self._database.connection() as connection:
                 cursor = await connection.execute(
                     """
-                    SELECT request_hash, response_json, status, expires_at
+                    SELECT request_hash, response_json, status, expires_at,
+                           error_message
                     FROM idempotency_keys
                     WHERE key = ? AND owner_id = ?
                     """,
@@ -173,6 +174,7 @@ class IdempotencyRepository(BaseRepository):
                 deserialize_json(row["response_json"]) if row["response_json"] else None
             ),
             "status": row["status"],
+            "error_message": row["error_message"],
         }
 
     async def complete(
@@ -224,22 +226,35 @@ class IdempotencyRepository(BaseRepository):
         key: str,
         owner_id: str,
         request_hash: str,
+        error_message: str | None = None,
     ) -> None:
         """Mark an idempotency key as FAILED.
 
-        Allows a future request to retry the operation.
+        Allows a future request to retry the operation only when the stored
+        ``error_message`` confirms that no side effects occurred
+        (``confirmed_no_side_effect``). All other failure reasons leave the
+        record blocked, requiring manual reconciliation.
+
+        Args:
+            key: The idempotency key.
+            owner_id: The owner of the key.
+            request_hash: The hash of the original request payload.
+            error_message: Optional classification of why the request failed.
+                Use ``confirmed_no_side_effect`` when execution is known to
+                have produced no side effects and retry is safe.
         """
         try:
             async with self._database.transaction(immediate=True) as connection:
                 cursor = await connection.execute(
                     """
                     UPDATE idempotency_keys
-                    SET status = ?
+                    SET status = ?, error_message = ?
                     WHERE key = ? AND owner_id = ? AND request_hash = ?
                       AND status = ?
                     """,
                     (
                         _IDEMPOTENCY_STATUS_FAILED,
+                        error_message,
                         key,
                         owner_id,
                         request_hash,
@@ -250,6 +265,58 @@ class IdempotencyRepository(BaseRepository):
                     pass
         except sqlite3.Error as exc:
             raise PersistenceError("Failed to fail idempotency key") from exc
+
+    async def reclaim_failed(
+        self,
+        key: str,
+        owner_id: str,
+        request_hash: str,
+        ttl_seconds: int = _DEFAULT_TTL_SECONDS,
+    ) -> bool:
+        """Reclaim a failed idempotency key for safe retry.
+
+        Only transitions from ``failed`` to ``in_progress`` when the stored
+        ``error_message`` is ``confirmed_no_side_effect``, meaning the previous
+        attempt is known to have produced no side effects. Uses an atomic
+        compare-and-swap UPDATE so that two concurrent workers cannot both
+        reclaim the same record.
+
+        Args:
+            key: The idempotency key.
+            owner_id: The owner of the key.
+            request_hash: The hash of the request payload to retry.
+            ttl_seconds: New TTL for the reclaimed record.
+
+        Returns:
+            True if the key was reclaimed (this caller should execute),
+            False if the key could not be reclaimed (not failed, wrong hash,
+            wrong owner, or failure reason is not confirmed no-side-effect).
+        """
+        now = utc_now()
+        expires_text = serialize_timestamp(now + timedelta(seconds=ttl_seconds))
+        try:
+            async with self._database.transaction(immediate=True) as connection:
+                cursor = await connection.execute(
+                    """
+                    UPDATE idempotency_keys
+                    SET status = ?, error_message = NULL, expires_at = ?
+                    WHERE key = ? AND owner_id = ? AND request_hash = ?
+                      AND status = ?
+                      AND error_message = ?
+                    """,
+                    (
+                        _IDEMPOTENCY_STATUS_PENDING,
+                        expires_text,
+                        key,
+                        owner_id,
+                        request_hash,
+                        _IDEMPOTENCY_STATUS_FAILED,
+                        "confirmed_no_side_effect",
+                    ),
+                )
+                return cursor.rowcount == 1
+        except sqlite3.Error as exc:
+            raise PersistenceError("Failed to reclaim idempotency key") from exc
 
     async def store(
         self,
