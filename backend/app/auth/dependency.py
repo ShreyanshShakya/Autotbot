@@ -15,7 +15,7 @@ from app.core.config import Settings
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
-def get_current_user(
+async def get_current_user(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
 ) -> User:
@@ -33,7 +33,7 @@ def get_current_user(
             or the user is inactive.
     """
     if credentials is None or not credentials.credentials:
-        raise AuthenticationError("Missing authentication credentials")
+        raise AuthenticationError("Authentication failed")
 
     settings = request.app.state.settings
     try:
@@ -43,20 +43,29 @@ def get_current_user(
             algorithm=settings.auth_algorithm,
             issuer=settings.auth_issuer,
             audience=settings.auth_audience,
+            require_jti=True,
         )
-    except jwt.ExpiredSignatureError as exc:
-        raise AuthenticationError("Token has expired") from exc
-    except jwt.InvalidTokenError as exc:
-        raise AuthenticationError("Invalid authentication credentials") from exc
+    except jwt.InvalidTokenError:
+        raise AuthenticationError("Authentication failed") from None
 
-    if not token_data.user_id:
-        raise AuthenticationError("Token missing user identity")
+    if not token_data.user_id or not token_data.jti:
+        raise AuthenticationError("Authentication failed")
 
-    user = User(user_id=token_data.user_id, active=token_data.active)
-    if not user.is_active():
-        raise AuthenticationError("User account is inactive")
+    session_service = getattr(request.app.state, "session_service", None)
+    user_repository = getattr(request.app.state, "user_repository", None)
+    if session_service is None or user_repository is None:
+        raise RuntimeError("Authentication services are not initialized")
 
-    return user
+    await session_service.validate_session(token_data.jti, token_data.user_id)
+    user_record = await user_repository.get_by_user_id(token_data.user_id)
+    if user_record is None or not user_record["active"] or not token_data.active:
+        raise AuthenticationError("Authentication failed")
+
+    return User(
+        user_id=user_record["user_id"],
+        active=user_record["active"],
+        role=user_record["role"],
+    )
 
 
 def create_user_access_token(

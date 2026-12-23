@@ -7,7 +7,8 @@ effective against impersonation, bypass, and privilege escalation attacks.
 from __future__ import annotations
 
 import secrets
-from datetime import timedelta
+import sqlite3
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import pytest
@@ -53,6 +54,48 @@ def _make_app(
     # Mount only the auth router for focused testing
     app.include_router(auth_router, prefix="/api/v1")
     return app
+
+
+def _seed_user_session(
+    app: FastAPI,
+    user_id: str,
+    *,
+    active: bool = True,
+) -> str:
+    """Seed a user and persistent session for endpoint authentication tests."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    expires_at = now + timedelta(minutes=30)
+    jti = secrets.token_hex(16)
+    with sqlite3.connect(app.state.settings.database_path) as connection:
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute(
+            """
+            INSERT INTO users (
+                user_id, google_sub, email, active, role, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user_id,
+                f"google-{user_id}",
+                f"{user_id}@example.com",
+                int(active),
+                "user",
+                now.isoformat(timespec="microseconds"),
+            ),
+        )
+        connection.execute(
+            """
+            INSERT INTO user_sessions (jti, user_id, created_at, expires_at, revoked_at)
+            VALUES (?, ?, ?, ?, NULL)
+            """,
+            (
+                jti,
+                user_id,
+                now.isoformat(timespec="microseconds"),
+                expires_at.isoformat(timespec="microseconds"),
+            ),
+        )
+    return jti
 
 
 class TestAuthTokenImpersonation:
@@ -261,23 +304,111 @@ class TestTokenValidation:
 
         app = _make_app(tmp_path)
         settings = app.state.settings
-        # Create a token with active=false
-        inactive_token = create_access_token(
-            user_id="inactive-user",
-            secret_key=settings.auth_secret_key,
-            algorithm=settings.auth_algorithm,
-            issuer=settings.auth_issuer,
-            audience=settings.auth_audience,
-            active=False,
-            jti=secrets.token_hex(16),
-        )
-
         with TestClient(app, raise_server_exceptions=False) as client:
+            # Database account status is authoritative, even if the JWT says active.
+            jti = _seed_user_session(app, "inactive-user", active=False)
+            inactive_token = create_access_token(
+                user_id="inactive-user",
+                secret_key=settings.auth_secret_key,
+                algorithm=settings.auth_algorithm,
+                issuer=settings.auth_issuer,
+                audience=settings.auth_audience,
+                active=True,
+                jti=jti,
+            )
             resp = client.get(
                 "/api/v1/approvals/pending",
                 headers={"Authorization": f"Bearer {inactive_token}"},
             )
             assert resp.status_code == 401
+
+
+    def test_valid_persistent_session_authenticates(self, tmp_path: Any) -> None:
+        """A signed token with an active persistent session authenticates."""
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        with TestClient(app, raise_server_exceptions=False) as client:
+            jti = _seed_user_session(app, "session-user")
+            token = create_access_token(
+                user_id="session-user",
+                secret_key=settings.auth_secret_key,
+                algorithm=settings.auth_algorithm,
+                issuer=settings.auth_issuer,
+                audience=settings.auth_audience,
+                jti=jti,
+            )
+            response = client.get(
+                "/api/v1/approvals/pending",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert response.status_code == 200
+
+    def test_token_without_jti_is_rejected(self, tmp_path: Any) -> None:
+        """Legacy JWTs without jti cannot authenticate protected endpoints."""
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        token = create_access_token(
+            user_id="session-user",
+            secret_key=settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+            issuer=settings.auth_issuer,
+            audience=settings.auth_audience,
+        )
+        with TestClient(app, raise_server_exceptions=False) as client:
+            response = client.get(
+                "/api/v1/approvals/pending",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert response.status_code == 401
+
+    def test_unknown_session_is_rejected(self, tmp_path: Any) -> None:
+        """A correctly signed token with no database session is rejected."""
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        token = create_access_token(
+            user_id="session-user",
+            secret_key=settings.auth_secret_key,
+            algorithm=settings.auth_algorithm,
+            issuer=settings.auth_issuer,
+            audience=settings.auth_audience,
+            jti=secrets.token_hex(16),
+        )
+        with TestClient(app, raise_server_exceptions=False) as client:
+            response = client.get(
+                "/api/v1/approvals/pending",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert response.status_code == 401
+
+    def test_revoked_session_is_rejected(self, tmp_path: Any) -> None:
+        """A previously valid token stops authenticating after revocation."""
+        app = _make_app(tmp_path)
+        settings = app.state.settings
+        with TestClient(app, raise_server_exceptions=False) as client:
+            jti = _seed_user_session(app, "session-user")
+            with sqlite3.connect(app.state.settings.database_path) as connection:
+                connection.execute(
+                    "UPDATE user_sessions SET revoked_at = ? WHERE jti = ?",
+                    (
+                        datetime.now(UTC).replace(tzinfo=None).isoformat(
+                            timespec="microseconds"
+                        ),
+                        jti,
+                    ),
+                )
+            token = create_access_token(
+                user_id="session-user",
+                secret_key=settings.auth_secret_key,
+                algorithm=settings.auth_algorithm,
+                issuer=settings.auth_issuer,
+                audience=settings.auth_audience,
+                jti=jti,
+            )
+            response = client.get(
+                "/api/v1/approvals/pending",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert response.status_code == 401
 
     def test_caller_supplied_user_id_cannot_override_jwt_identity(self, tmp_path: Any) -> None:
         """A caller cannot override the JWT-embedded user_id via request body."""
@@ -285,17 +416,17 @@ class TestTokenValidation:
 
         app = _make_app(tmp_path)
         settings = app.state.settings
-        # Create a token for user-a
-        token = create_access_token(
-            user_id="user-a",
-            secret_key=settings.auth_secret_key,
-            algorithm=settings.auth_algorithm,
-            issuer=settings.auth_issuer,
-            audience=settings.auth_audience,
-            jti=secrets.token_hex(16),
-        )
-
         with TestClient(app, raise_server_exceptions=False) as client:
+            # Create a persistent account and session for user-a.
+            jti = _seed_user_session(app, "user-a")
+            token = create_access_token(
+                user_id="user-a",
+                secret_key=settings.auth_secret_key,
+                algorithm=settings.auth_algorithm,
+                issuer=settings.auth_issuer,
+                audience=settings.auth_audience,
+                jti=jti,
+            )
             # Attempt to use user-b's ID in the request body/headers
             resp = client.get(
                 "/api/v1/approvals/pending",

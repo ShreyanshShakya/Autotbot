@@ -122,20 +122,23 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.oauth_service = oauth_service
         app.state.token_manager = token_manager
 
-        # Initialize Google OIDC service and user repository (Phase 1B)
-        oidc_service = None
-        user_repository = None
-        try:
-            from app.repositories.user_repository import UserRepository
+        # Initialize persistent authentication services (Phase 1C).
+        from app.auth.session import SessionService
+        from app.repositories.session_repository import SessionRepository
+        from app.repositories.user_repository import UserRepository
 
-            user_repository = UserRepository(database)
+        user_repository = UserRepository(database)
+        session_repository = SessionRepository(database)
+        session_service = SessionService(session_repository)
+        app.state.user_repository = user_repository
+        app.state.session_repository = session_repository
+        app.state.session_service = session_service
+
+        # OIDC provider configuration is optional until Google login is used.
+        try:
             oidc_service = GoogleOIDCService(settings)
         except Exception:
-            # OIDC service initialization failure must not block startup;
-            # the /auth/google/* endpoints will return 500 if uninitialized.
-            pass
-
-        app.state.user_repository = user_repository
+            oidc_service = None
         app.state.oidc_service = oidc_service
 
         yield
