@@ -222,6 +222,7 @@ class TestOpenAPIContract:
             "/api/v1/auth/google/authorize",
             "/api/v1/auth/google/callback",
             "/api/v1/auth/me",
+            "/api/v1/auth/logout",
             "/api/v1/auth/token",
             "/api/v1/chat",
             "/api/v1/chat/{conversation_id}",
