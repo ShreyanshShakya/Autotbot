@@ -360,7 +360,7 @@ async def oidc_callback(
         )
 
     handoff_code = await handoff_store.issue(user_id)
-    frontend_url = settings.auth_frontend_url
+    frontend_url = request.app.state.settings.auth_frontend_url
     parsed_frontend_url = urlsplit(frontend_url)
     if parsed_frontend_url.scheme not in {"http", "https"} or not parsed_frontend_url.netloc:
         raise HTTPException(
