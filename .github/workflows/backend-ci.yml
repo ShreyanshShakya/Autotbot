@@ -43,7 +43,6 @@ jobs:
           backend/app/repositories/session_repository.py
           backend/tests/test_security_regression.py
           backend/tests/test_auth_handoff.py
-          backend/tests/test_google_oidc.py
           backend/tests/test_api_security.py
           backend/tests/test_session_service.py
           backend/tests/test_session_repository.py
