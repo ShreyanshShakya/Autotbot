@@ -289,50 +289,67 @@ The `ToolRegistry` is the central authority for tool management:
 5. **Audit trail** — All tool executions logged with user, tool, args, result
 6. **Approval boundary** — Approval and execution routes call only `ApprovalService` and `ExecutionCoordinator`; the coordinator revalidates registry/arguments and atomically claims an approved request before invoking a tool outside any database transaction
 
-## Future Google Workspace Integrations (M2)
+## Google Workspace Integrations (M2 / Phase 2–3)
 
-### Google Sheets Tool
-- **Capabilities**: Read spreadsheet values, get sheet metadata, query ranges
-- **Permission**: `READ`
-- **Approval**: `NONE`
-- **Auth**: OAuth 2.0 user credentials or Service Account
-- **API**: Google Sheets API v4 (`spreadsheets.values.get`, `spreadsheets.get`)
+The Workspace OAuth connection is separate from Google OIDC used to sign in to
+Autobot. A signed-in Autobot user starts consent through an authenticated API
+request. The backend creates a random state value, stores only its SHA-256
+digest, encrypts the short-lived PKCE verifier, and sends an S256 challenge to
+Google. State is single-use, expires after ten minutes, and is stored in SQLite
+so callback validation works across backend workers sharing the database.
 
-### Gmail Tool
-- **Capabilities**: Create drafts, send messages (with approval), list messages
-- **Permission**: `WRITE` (create/send), `READ` (list)
-- **Approval**: `HUMAN` for send, `NONE` for draft creation
-- **Auth**: OAuth 2.0 user credentials
-- **API**: Gmail API (`users.messages.create`, `users.drafts.create`, `users.messages.send`)
+After the callback, the backend exchanges the authorization code with the
+server-held PKCE verifier, validates granted scopes, identifies the Google
+account, encrypts OAuth credentials with the dedicated Fernet key, and stores
+the connection under the authenticated Autobot user. Access tokens are
+refreshed server-side. A disconnect first revokes the local connection and
+then best-effort calls Google's token revocation endpoint.
 
-### Google Calendar Tool
-- **Capabilities**: Create events, check availability, list calendars
-- **Permission**: `WRITE` (create), `READ` (list, freebusy)
-- **Approval**: `HUMAN` for create, `NONE` for read
-- **Auth**: OAuth 2.0 user credentials or Service Account
-- **API**: Calendar API v3 (`events.insert`, `freebusy.query`, `calendarList.list`)
+### Implemented Workspace tools
 
-### Integration Architecture
+| Service | Read operations | Write operations | Approval |
+|---|---|---|---|
+| Google Sheets | List spreadsheets, metadata, read ranges, search sheet data | None | Read-only |
+| Gmail | Search and retrieve messages | Create draft | Human approval for draft |
+| Google Calendar | List and retrieve events | Create event | Human approval for event |
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    GOOGLE WORKSPACE LAYER                   │
-├─────────────────────────────────────────────────────────────┤
-│  ┌─────────────────────────────────────────────────────┐   │
-│  │              GoogleAuthManager (M2)                 │   │
-│  │  • OAuth 2.0 flow management                        │   │
-│  │  • Token refresh & storage                          │   │
-│  │  • Service Account support                          │   │
-│  │  • Scopes per service                               │   │
-│  └─────────────────────────────────────────────────────┘   │
-│                            │                                │
-│         ┌──────────────────┼──────────────────┐             │
-│         ▼                  ▼                  ▼             │
-│  ┌─────────────┐    ┌─────────────┐    ┌─────────────┐     │
-│  │SheetsClient │    │ GmailClient │    │CalendarClient│     │
-│  │(httpx/Async)│    │(httpx/Async)│    │(httpx/Async) │     │
-│  └─────────────┘    └─────────────┘    └─────────────┘     │
-└─────────────────────────────────────────────────────────────┘
+Gmail message sending is intentionally unsupported. No `gmail.send` scope is
+requested. Draft creation and Calendar event creation execute only after the
+existing approval workflow explicitly approves the operation.
+
+### OAuth scope enforcement
+
+Every Google API tool declares the scopes it needs. The TokenManager checks
+those scopes against the persisted connection before returning credentials.
+The configured default grants:
+- `spreadsheets.readonly` for Sheets data access
+- `drive.metadata.readonly` for listing spreadsheet metadata
+- `gmail.readonly` for message search and retrieval
+- `gmail.compose` for draft creation
+- `calendar.readonly` for event reads
+- `calendar.events` for event creation
+
+### Integration architecture
+
+```text
+Streamlit (Autobot JWT)
+       |
+       | authenticated /authorize request
+       v
+FastAPI Google OAuth routes
+       |
+       +-- persistent state + encrypted PKCE verifier
+       |
+       +-- Google authorization-code exchange
+       |
+       +-- Fernet-encrypted credentials in google_connections
+       |
+       v
+TokenManager -- refresh + per-tool scope enforcement
+       |
+       +--> Gmail API tools
+       +--> Calendar API tools
+       +--> Sheets / Drive API tools
 ```
 
 ## Implementation Status
