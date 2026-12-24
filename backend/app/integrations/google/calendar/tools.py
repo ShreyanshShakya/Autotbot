@@ -454,8 +454,161 @@ class CreateCalendarEventTool(BaseTool):
         )
 
 
+
+class UpdateCalendarEventTool(BaseTool):
+    """Update an event after explicit human approval."""
+
+    def __init__(self, settings: Any, token_manager: TokenManager, user_id: str) -> None:
+        self._settings = settings
+        self._token_manager = token_manager
+        self._user_id = user_id
+
+    @property
+    def name(self) -> str:
+        return "update_calendar_event"
+
+    @property
+    def description(self) -> str:
+        return "Update a Google Calendar event (requires human approval)"
+
+    @property
+    def permission(self) -> ToolPermission:
+        return ToolPermission.WRITE
+
+    @property
+    def approval(self) -> ToolApproval:
+        return ToolApproval.HUMAN
+
+    def get_schema(self) -> ToolSchema:
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            arguments={
+                "event_id": ToolArgumentSchema(type="string", description="Event ID", required=True),
+                "calendar_id": ToolArgumentSchema(type="string", description="Calendar ID", required=False, default="primary"),
+                "summary": ToolArgumentSchema(type="string", description="New event title", required=False),
+                "description": ToolArgumentSchema(type="string", description="New event description", required=False),
+                "start_time": ToolArgumentSchema(type="string", description="New ISO 8601 start time", required=False),
+                "end_time": ToolArgumentSchema(type="string", description="New ISO 8601 end time", required=False),
+                "time_zone": ToolArgumentSchema(type="string", description="IANA time zone for supplied times", required=False, default="UTC"),
+                "location": ToolArgumentSchema(type="string", description="New event location", required=False),
+            },
+            permission=self.permission,
+            approval=self.approval,
+        )
+
+    async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+        event_id = arguments.get("event_id")
+        calendar_id = arguments.get("calendar_id", "primary")
+        if not isinstance(event_id, str) or not event_id.strip():
+            return ToolResult(success=False, error="event_id is required", confirmed_no_side_effect=True)
+        body: dict[str, Any] = {}
+        for field in ("summary", "description", "location"):
+            if field in arguments and arguments[field] is not None:
+                body[field] = arguments[field]
+        time_zone = arguments.get("time_zone", "UTC")
+        if "start_time" in arguments:
+            body["start"] = {"dateTime": arguments["start_time"], "timeZone": time_zone}
+        if "end_time" in arguments:
+            body["end"] = {"dateTime": arguments["end_time"], "timeZone": time_zone}
+        if not body:
+            return ToolResult(success=False, error="At least one event field must be supplied", confirmed_no_side_effect=True)
+
+        from urllib.parse import quote
+
+        client = GoogleApiClient(
+            self._settings, self._token_manager, self._user_id,
+            required_scopes=("https://www.googleapis.com/auth/calendar.events.owned",),
+        )
+        try:
+            response = await client.patch(
+                f"/calendar/v3/calendars/{quote(str(calendar_id), safe='')}/events/{quote(event_id, safe='')}",
+                json=body,
+            )
+        finally:
+            await client.close()
+        if response.status_code == 404:
+            return ToolResult(success=False, error="Calendar event not found or not accessible", confirmed_no_side_effect=True)
+        if response.status_code != 200:
+            return ToolResult(success=False, error=f"Google Calendar API error: {response.status_code}")
+        data = response.json()
+        return ToolResult(
+            success=True,
+            data={
+                "event_id": data.get("id"),
+                "calendar_id": data.get("calendarId", calendar_id),
+                "summary": data.get("summary"),
+                "html_link": data.get("htmlLink"),
+                "start": data.get("start", {}).get("dateTime") or data.get("start", {}).get("date"),
+                "end": data.get("end", {}).get("dateTime") or data.get("end", {}).get("date"),
+            },
+        )
+
+
+class DeleteCalendarEventTool(BaseTool):
+    """Delete an event after explicit human approval."""
+
+    def __init__(self, settings: Any, token_manager: TokenManager, user_id: str) -> None:
+        self._settings = settings
+        self._token_manager = token_manager
+        self._user_id = user_id
+
+    @property
+    def name(self) -> str:
+        return "delete_calendar_event"
+
+    @property
+    def description(self) -> str:
+        return "Delete a Google Calendar event (requires human approval)"
+
+    @property
+    def permission(self) -> ToolPermission:
+        return ToolPermission.WRITE
+
+    @property
+    def approval(self) -> ToolApproval:
+        return ToolApproval.HUMAN
+
+    def get_schema(self) -> ToolSchema:
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            arguments={
+                "event_id": ToolArgumentSchema(type="string", description="Event ID to delete", required=True),
+                "calendar_id": ToolArgumentSchema(type="string", description="Calendar ID", required=False, default="primary"),
+            },
+            permission=self.permission,
+            approval=self.approval,
+        )
+
+    async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+        event_id = arguments.get("event_id")
+        calendar_id = arguments.get("calendar_id", "primary")
+        if not isinstance(event_id, str) or not event_id.strip():
+            return ToolResult(success=False, error="event_id is required", confirmed_no_side_effect=True)
+        from urllib.parse import quote
+
+        client = GoogleApiClient(
+            self._settings, self._token_manager, self._user_id,
+            required_scopes=("https://www.googleapis.com/auth/calendar.events.owned",),
+        )
+        try:
+            response = await client.delete(
+                f"/calendar/v3/calendars/{quote(str(calendar_id), safe='')}/events/{quote(event_id, safe='')}"
+            )
+        finally:
+            await client.close()
+        if response.status_code in (200, 204):
+            return ToolResult(success=True, data={"event_id": event_id, "calendar_id": calendar_id, "deleted": True})
+        if response.status_code == 404:
+            return ToolResult(success=False, error="Calendar event not found or not accessible", confirmed_no_side_effect=True)
+        return ToolResult(success=False, error=f"Google Calendar API error: {response.status_code}")
+
+
 __all__ = [
     "ListCalendarEventsTool",
     "GetCalendarEventTool",
     "CreateCalendarEventTool",
+    "UpdateCalendarEventTool",
+    "DeleteCalendarEventTool",
 ]
