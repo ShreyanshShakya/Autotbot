@@ -424,7 +424,7 @@ class CreateCalendarEventTool(BaseTool):
             self._settings,
             self._token_manager,
             self._user_id,
-            required_scopes=("https://www.googleapis.com/auth/calendar.events",),
+            required_scopes=("https://www.googleapis.com/auth/calendar.events.owned",),
         )
         try:
             response = await client.post(
