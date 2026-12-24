@@ -6,6 +6,7 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet
 from httpx import ASGITransport, AsyncClient
+import pytest
 
 from app.auth.dependency import get_current_user
 from app.auth.models import User
@@ -13,6 +14,7 @@ from app.core.config import Settings
 from app.integrations.google.models import GoogleConnection
 
 
+@pytest.mark.asyncio
 async def test_google_connections_are_owner_scoped_and_disconnect_is_local_first(
     tmp_path: Path,
 ) -> None:
