@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.auth.dependency import get_current_user
 from app.auth.models import User
+from app.integrations.google.exceptions import GoogleScopeError
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +149,15 @@ async def oauth_callback(
         # Log only exception type and traceback frames. Do not log callback
         # query parameters, authorization codes, state values, tokens, or
         # exception messages that may contain provider response details.
+        if isinstance(exc, GoogleScopeError):
+            details = exc.details
+            logger.error(
+                "Google OAuth scope validation failed "
+                "(missing_scopes=%s granted_scopes=%s required_scopes=%s)",
+                details.get("missing_scopes", []),
+                details.get("granted_scopes", []),
+                details.get("required_scopes", []),
+            )
         logger.error(
             "Google OAuth callback failed (exception_type=%s)\\n%s",
             type(exc).__name__,
