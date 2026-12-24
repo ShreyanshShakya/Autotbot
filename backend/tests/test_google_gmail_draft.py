@@ -78,7 +78,7 @@ async def test_create_email_draft_rejects_header_injection_before_api_call(
     tool = gmail_tools.CreateEmailDraftTool(Settings(), object(), "owner-1")
     result = await tool.execute({
         "to": "recipient@example.com",
-        "subject": "Safe subject\\r\\nBcc: attacker@example.com",
+        "subject": "Safe subject\r\nBcc: attacker@example.com",
         "body": "Body",
     })
     assert result.success is False
