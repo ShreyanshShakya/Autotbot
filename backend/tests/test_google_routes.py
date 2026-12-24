@@ -42,9 +42,7 @@ async def test_google_connections_are_owner_scoped_and_disconnect_is_local_first
                 user_id="owner-a",
                 google_account_id="google-a",
                 google_email="a@example.com",
-                encrypted_credentials=manager.encrypt(
-                    {"access_token": "access-a", "refresh_token": "refresh-a"}
-                ),
+                encrypted_credentials=manager.encrypt({}),
                 granted_scopes="https://www.googleapis.com/auth/gmail.readonly",
             )
             other = GoogleConnection(
