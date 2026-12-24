@@ -63,6 +63,7 @@ async def test_create_email_draft_encodes_safe_mime_message(monkeypatch: pytest.
     assert client.scopes == ("https://www.googleapis.com/auth/gmail.compose",)
     raw = client.payload["message"]["raw"]
     decoded = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+    assert b"\r\n" in decoded
     message = message_from_bytes(decoded, policy=policy.default)
     assert message["To"] == "recipient@example.com"
     assert message["Cc"] == "copy@example.com"
