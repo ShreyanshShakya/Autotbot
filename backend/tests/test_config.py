@@ -81,6 +81,10 @@ class TestValidateCriticalConfig:
             google_oauth_client_secret="prod-client-secret-1234567890abcdef",
             google_oauth_redirect_uri="https://autobot.example.com/auth/google/callback",
             google_credential_encryption_key="strong-prod-encryption-key-1234567890abcdef",
+            google_oidc_client_id="prod-oidc-client-id",
+            google_oidc_client_secret="prod-oidc-client-secret",
+            google_oidc_redirect_uri="https://autobot.example.com/api/v1/auth/google/callback",
+            auth_frontend_url="https://autobot.example.com",
         )
         # Should not raise
         validate_critical_config(settings)
