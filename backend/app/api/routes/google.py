@@ -123,7 +123,7 @@ async def oauth_callback(
     request: Request,
     code: str,
     state: str,
-) -> dict[str, str]:
+) -> JSONResponse:
     """Handle the Google OAuth callback.
 
     Validates the state token (CSRF protection), exchanges the authorization
@@ -145,10 +145,17 @@ async def oauth_callback(
             detail="Google Workspace authorization could not be completed",
         ) from exc
 
-    return {
-        "status": "connected",
-        "google_email": connection.google_email,
-    }
+    return JSONResponse(
+        {
+            "status": "connected",
+            "google_email": connection.google_email,
+        },
+        headers={
+            "Cache-Control": "no-store",
+            "Pragma": "no-cache",
+            "Referrer-Policy": "no-referrer",
+        },
+    )
 
 
 @router.get(
