@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     # OpenRouter LLM Configuration
     openrouter_api_key: str = Field(default="", description="OpenRouter API key")
     openrouter_model: str = Field(
-        default="anthropic/claude-3.5-sonnet", description="OpenRouter model identifier"
+        default="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", description="OpenRouter model identifier"
     )
     openrouter_base_url: str = Field(
         default="https://openrouter.ai/api/v1", description="OpenRouter API base URL"
@@ -87,6 +87,14 @@ class Settings(BaseSettings):
             "https://www.googleapis.com/auth/calendar.events.owned"
         ),
         description="Comma-separated Google OAuth scopes",
+    )
+    google_connection_transfer_from_user_ids: str = Field(
+        default="",
+        description=(
+            "Comma-separated stale development/test user IDs whose active "
+            "Google connection may be transferred after OAuth consent; "
+            "empty (default) forbids all cross-user transfer"
+        ),
     )
     google_credential_encryption_key: str = Field(
         default="",
@@ -145,6 +153,15 @@ class Settings(BaseSettings):
             and self.google_oauth_client_id.strip()
             and self.google_oauth_client_secret
             and self.google_oauth_client_secret.strip()
+        )
+
+    @property
+    def google_connection_transfer_from(self) -> frozenset[str]:
+        """Explicit stale dev/test owners allowed to transfer a connection."""
+        return frozenset(
+            item.strip()
+            for item in self.google_connection_transfer_from_user_ids.split(",")
+            if item.strip()
         )
 
     @property

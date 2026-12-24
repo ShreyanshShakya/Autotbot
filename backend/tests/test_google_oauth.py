@@ -566,5 +566,67 @@ class TestGoogleOAuthService:
         # Should not raise
         await service.close()
 
+    @pytest.mark.asyncio
+    async def test_handle_callback_reconnects_account_from_other_user(
+        self, tmp_path: Any
+    ) -> None:
+        """Fresh consent reconnects an account stored under another user."""
+        from app.database import Database
+        from app.integrations.google.credentials import GoogleCredentialManager
+        from app.integrations.google.models import GoogleConnection
+
+        settings = _make_settings(tmp_path).model_copy(update={"google_connection_transfer_from_user_ids": "user-0000000000000001"})
+        manager = GoogleCredentialManager(settings)
+        database = Database(str(tmp_path / "oauth-cross-user.db"))
+        await database.initialize()
+        repository = GoogleConnectionRepository(database)
+        await repository.create(
+            GoogleConnection(
+                user_id="user-0000000000000001",
+                google_account_id="google-account-123",
+                google_email="user@example.com",
+                encrypted_credentials="stale-encrypted-payload",
+                granted_scopes="openid",
+            )
+        )
+        service = GoogleOAuthService(settings, manager, repository)
+        state = service._state_store.generate_state("user-0000000000000002")
+        token_response = httpx.Response(
+            200,
+            json={
+                "access_token": "access-token",
+                "refresh_token": "refresh-token",
+                "expires_in": 3600,
+                "token_type": "Bearer",
+            },
+        )
+        with (
+            patch.object(
+                service._http_client, "post", new=AsyncMock(return_value=token_response)
+            ),
+            patch.object(
+                service._http_client,
+                "get",
+                new=AsyncMock(
+                    return_value=httpx.Response(
+                        200,
+                        json={
+                            "sub": "google-account-123",
+                            "email": "user@example.com",
+                            "email_verified": True,
+                        },
+                    )
+                ),
+            ),
+        ):
+            connection = await service.handle_callback("auth-code", state)
+
+        assert connection.user_id == "user-0000000000000002"
+        assert connection.status == GoogleConnectionStatus.CONNECTED
+        assert await repository.list_by_user("user-0000000000000001") == []
+        assert len(await repository.list_by_user("user-0000000000000002")) == 1
+        await service.close()
+        await database.close()
+
 
 __all__ = []

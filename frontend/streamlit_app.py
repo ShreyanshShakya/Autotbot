@@ -217,7 +217,9 @@ def _render_authenticated_shell(client: APIClient) -> None:
     st.divider()
 
     # Reuse the per-run API client created by main().
-    chat_service = ChatService(client)
+    chat_service = ChatService(
+        client, chat_timeout_seconds=AppConfig.from_env().chat_timeout_seconds
+    )
     approval_service = ApprovalService(client)
 
     # System status section
@@ -383,8 +385,21 @@ def _render_chat_interface(chat_service: ChatService) -> None:
 
     st.divider()
 
+    # Safe recovery for an ambiguous prior submission: one click retries
+    # the exact pending message with its original idempotency key, so the
+    # backend replays/deduplicates instead of duplicating an action.
+    pending_message, pending_key = get_chat_submission()
+    retry_prompt = None
+    if pending_message and pending_key:
+        st.warning(
+            "A previous chat submission has an unresolved outcome. "
+            "Retry it to confirm the result before sending a different message."
+        )
+        if st.button("Retry pending message"):
+            retry_prompt = pending_message
+
     # Chat input
-    prompt = st.chat_input("Type a message...")
+    prompt = st.chat_input("Type a message...") or retry_prompt
 
     if prompt:
         if not prompt or not prompt.strip():
@@ -420,7 +435,16 @@ def _render_chat_interface(chat_service: ChatService) -> None:
                 st.rerun()
                 return
             except ChatServiceError as exc:
-                st.error(f"Failed to send message: {exc}")
+                if getattr(exc, "outcome_known", False):
+                    # Backend definitively rejected it; nothing was processed.
+                    clear_chat_submission()
+                    st.error(f"Failed to send message: {exc}")
+                else:
+                    st.error(
+                        f"Failed to send message: {exc}. The outcome is "
+                        "unresolved, so use 'Retry pending message' to "
+                        "confirm it safely with the same idempotency key."
+                    )
                 return
 
         # A successful response resolves this logical submission; the next

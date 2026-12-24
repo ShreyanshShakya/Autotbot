@@ -52,6 +52,7 @@ def _make_rs256_id_token(
     audience: str | list[str] = "test-client-id",
     expired: bool = False,
     azp: str | None = None,
+    at_hash: str | None = None,
     private_key_pem: str | None = None,
 ) -> tuple[str, str | None]:
     """Build an RS256-signed ID token with a real RSA key."""
@@ -86,6 +87,8 @@ def _make_rs256_id_token(
         payload["nonce"] = nonce
     if azp is not None:
         payload["azp"] = azp
+    if at_hash is not None:
+        payload["at_hash"] = at_hash
 
     token = jose_jwt.encode(payload, private_key_pem, algorithm="RS256", headers={"kid": "test-kid-001"})
     return token, private_key_pem
@@ -283,7 +286,11 @@ class TestGoogleOIDCServiceAuthorizationUrl:
         assert len(cookie_name) > len("oauth_binding_")
 
     def test_build_authorization_url_requires_configuration(self) -> None:
-        settings = Settings(app_env="development")  # no OIDC credentials
+        settings = Settings(
+            app_env="development",
+            google_oidc_client_id="",
+            google_oidc_client_secret="",
+        )
         service = GoogleOIDCService(settings)
         assert not service.is_configured
         with pytest.raises(GoogleOAuthError, match="not configured"):
@@ -333,6 +340,50 @@ class TestGoogleOIDCServiceIDTokenVerification:
 
         assert payload["sub"] == "google-sub-0000000000000001"
         assert payload["email"] == "user@example.com"
+
+
+    @pytest.mark.asyncio
+    async def test_valid_at_hash_is_accepted(self) -> None:
+        import hashlib
+        from jose.jwt import calculate_at_hash
+        settings = self._make_settings()
+        service = GoogleOIDCService(settings)
+        access_token = "test-access-token-001"
+        at_hash = calculate_at_hash(access_token, hashlib.sha256)
+        id_token, private_key_pem = _make_rs256_id_token(at_hash=at_hash)
+        jwks = _make_jwks_response(private_key_pem)
+        with patch.object(service._http_client, "get", new=AsyncMock()) as mock_get:
+            mock_get.return_value = MagicMock(status_code=200)
+            mock_get.return_value.json.return_value = jwks
+            payload = await service._verify_id_token(id_token, access_token=access_token)
+        assert payload["at_hash"] == at_hash
+
+    @pytest.mark.asyncio
+    async def test_invalid_at_hash_is_rejected(self) -> None:
+        settings = self._make_settings()
+        service = GoogleOIDCService(settings)
+        id_token, private_key_pem = _make_rs256_id_token(at_hash="invalid-at-hash-value")
+        jwks = _make_jwks_response(private_key_pem)
+        with patch.object(service._http_client, "get", new=AsyncMock()) as mock_get:
+            mock_get.return_value = MagicMock(status_code=200)
+            mock_get.return_value.json.return_value = jwks
+            with pytest.raises(GoogleOAuthTokenError, match="claim verification failed"):
+                await service._verify_id_token(id_token, access_token="test-access-token-001")
+
+    @pytest.mark.asyncio
+    async def test_at_hash_without_access_token_is_rejected_safely(self) -> None:
+        import hashlib
+        from jose.jwt import calculate_at_hash
+        settings = self._make_settings()
+        service = GoogleOIDCService(settings)
+        at_hash = calculate_at_hash("test-access-token-001", hashlib.sha256)
+        id_token, private_key_pem = _make_rs256_id_token(at_hash=at_hash)
+        jwks = _make_jwks_response(private_key_pem)
+        with patch.object(service._http_client, "get", new=AsyncMock()) as mock_get:
+            mock_get.return_value = MagicMock(status_code=200)
+            mock_get.return_value.json.return_value = jwks
+            with pytest.raises(GoogleOAuthTokenError, match="claim verification failed"):
+                await service._verify_id_token(id_token)
 
     @pytest.mark.asyncio
     async def test_wrong_issuer_is_rejected(self) -> None:

@@ -14,8 +14,12 @@ from typing import Any
 from services.api_client import (
     APIAuthenticationError,
     APIAuthorizationError,
+    APIBadRequestError,
     APIClient,
     APIClientError,
+    APINotFoundError,
+    APIRateLimitError,
+    APIValidationError,
 )
 
 CHAT_PATH = "/api/v1/chat"
@@ -26,7 +30,19 @@ class ChatServiceError(APIClientError):
 
 
 class ChatError(ChatServiceError):
-    """Raised when a chat request fails."""
+    """Raised when a chat request fails.
+
+    ``outcome_known`` is True only when the backend definitively rejected
+    the submission (so no external action can have happened and the UI may
+    safely clear its pending-submission guard). Timeouts, connection
+    failures, conflicts and 5xx responses are ambiguous: the backend may
+    still have processed the message, so the guard must be retained and
+    the exact message retried with the same idempotency key.
+    """
+
+    def __init__(self, message: str, *, outcome_known: bool = False) -> None:
+        super().__init__(message)
+        self.outcome_known = outcome_known
 
 
 class ChatAuthenticationError(APIAuthenticationError, ChatError):
@@ -90,13 +106,18 @@ class ChatService:
     def __init__(
         self,
         client: APIClient,
+        *,
+        chat_timeout_seconds: float = 120.0,
     ) -> None:
         """Initialize the chat service.
 
         Args:
             client: An APIClient configured with the backend base URL.
         """
+        if chat_timeout_seconds <= 0:
+            raise ValueError("chat_timeout_seconds must be positive")
         self._client = client
+        self._chat_timeout_seconds = chat_timeout_seconds
 
     def submit_message(
         self,
@@ -140,15 +161,28 @@ class ChatService:
                 },
                 bearer_token=bearer_token,
                 extra_headers={"Idempotency-Key": request_key},
+                timeout_seconds=self._chat_timeout_seconds,
             )
         except APIAuthenticationError as exc:
             # Preserve HTTP 401 semantics while retaining the ChatError API.
             raise ChatAuthenticationError(
-                "Authentication failed: invalid or expired token"
+                "Authentication failed: invalid or expired token",
+                outcome_known=True,
             ) from exc
         except APIAuthorizationError as exc:
-            raise ChatError("Authorization failed") from exc
+            raise ChatError("Authorization failed", outcome_known=True) from exc
+        except (
+            APIBadRequestError,
+            APINotFoundError,
+            APIRateLimitError,
+            APIValidationError,
+        ) as exc:
+            # Definitive rejection: nothing was processed.
+            raise ChatError(
+                f"Chat request failed: {exc}", outcome_known=True
+            ) from exc
         except APIClientError as exc:
+            # Timeout / connection / conflict / 5xx: outcome is ambiguous.
             raise ChatError(f"Chat request failed: {exc}") from exc
 
         try:

@@ -130,6 +130,9 @@ class AgentOrchestrator:
         tool_executions: list[ToolExecutionSummary] = []
         pending_actions: list[PendingAction] = []
         deferred_calls: list[PendingAction] = []
+        # Signatures of auto-executed read calls, used to stop the model
+        # burning iterations repeating an identical call.
+        executed_signatures: set[str] = set()
         iterations = 0
 
         try:
@@ -137,12 +140,46 @@ class AgentOrchestrator:
                 iterations += 1
                 logger.debug(f"Agent iteration {iterations}/{self._max_iterations}")
 
-                # Send request to LLM with tool definitions from injected registry
+                # Reserve the final iteration for synthesis: forbid further
+                # tool calls so gathered results are turned into an answer
+                # instead of the loop ending on an unanswered tool result.
+                is_final_iteration = iterations >= self._max_iterations
+                if is_final_iteration and tool_definitions:
+                    messages.append(
+                        LLMMessage(
+                            role="system",
+                            content=(
+                                "This is the final step. Do not call any more "
+                                "tools. Answer the user now using the tool "
+                                "results already gathered; if they are "
+                                "insufficient, say what is missing."
+                            ),
+                        )
+                    )
                 response = await self._llm_client.chat_completion(
                     messages=messages,
                     tools=tool_definitions if tool_definitions else None,
-                    tool_choice="auto" if tool_definitions else None,
+                    tool_choice=(
+                        "none" if is_final_iteration else "auto"
+                    )
+                    if tool_definitions
+                    else None,
                 )
+
+                if is_final_iteration and response.tool_calls:
+                    # Model ignored tool_choice="none"; do not execute.
+                    return AgentResult(
+                        final_response=(
+                            "Maximum iterations reached. The task may be incomplete. "
+                            f"Executed {iterations} iterations."
+                        ),
+                        status=ExecutionStatus.MAX_ITERATIONS_REACHED,
+                        iterations=iterations,
+                        tool_executions=tool_executions,
+                        pending_actions=pending_actions,
+                        deferred_calls=deferred_calls,
+                        conversation_history=self._messages_to_history(messages),
+                    )
 
                 # If no tool calls, return final response (handles empty content gracefully)
                 if not response.tool_calls:
@@ -315,6 +352,46 @@ class AgentOrchestrator:
                     # All non-error calls are READ + NONE: execute them.
                     for processed in auto_calls:
                         tool_call_id = processed.tool_call_id
+                        signature = (
+                            processed.tool_name
+                            + ":"
+                            + json.dumps(processed.arguments, sort_keys=True, default=str)
+                        )
+                        if signature in executed_signatures:
+                            # Identical read already executed this run; do
+                            # not spend another execution on it. Point the
+                            # model at the earlier result and to answering.
+                            tool_executions.append(
+                                ToolExecutionSummary(
+                                    tool_name=processed.tool_name,
+                                    arguments=processed.arguments,
+                                    success=False,
+                                    error="Duplicate tool call skipped",
+                                    requires_approval=False,
+                                    approved=False,
+                                )
+                            )
+                            messages.append(
+                                LLMMessage(
+                                    role="tool",
+                                    tool_call_id=tool_call_id,
+                                    content=json.dumps(
+                                        {
+                                            "success": False,
+                                            "error": (
+                                                "This exact tool call was already "
+                                                "executed earlier in this task. Use "
+                                                "that earlier result; do not repeat "
+                                                "the call. Answer the user now if "
+                                                "you have enough information."
+                                            ),
+                                            "tool_name": processed.tool_name,
+                                        }
+                                    ),
+                                )
+                            )
+                            continue
+                        executed_signatures.add(signature)
                         try:
                             tool_result = await processed.tool.execute(processed.arguments)
                         except Exception as e:

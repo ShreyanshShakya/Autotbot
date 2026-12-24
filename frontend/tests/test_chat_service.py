@@ -397,3 +397,46 @@ def test_chat_get_conversation_404() -> None:
 
 
 __all__ = []
+
+
+def test_chat_uses_120_second_per_request_timeout() -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(request.extensions.get("timeout", {}))
+        return httpx.Response(
+            200,
+            text='{"conversation_id":"c","message":"OK","status":"completed"}',
+            request=request,
+            headers={"content-type": "application/json"},
+        )
+
+    ChatService(_make_client_with_handler(handler)).submit_message("Hello")
+    assert captured.get("read") == 120.0
+
+
+def test_definitive_rejection_has_known_outcome() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(422, text="bad", request=request)
+
+    with pytest.raises(ChatError) as excinfo:
+        ChatService(_make_client_with_handler(handler)).submit_message("Hello")
+    assert excinfo.value.outcome_known is True
+
+
+def test_timeout_has_unknown_outcome() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    with pytest.raises(ChatError) as excinfo:
+        ChatService(_make_client_with_handler(handler)).submit_message("Hello")
+    assert excinfo.value.outcome_known is False
+
+
+def test_server_error_has_unknown_outcome() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="boom", request=request)
+
+    with pytest.raises(ChatError) as excinfo:
+        ChatService(_make_client_with_handler(handler)).submit_message("Hello")
+    assert excinfo.value.outcome_known is False

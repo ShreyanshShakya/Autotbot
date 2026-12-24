@@ -368,7 +368,12 @@ class GoogleOIDCService:
             )
 
         # Verify the ID token signature and claims
-        payload = await self._verify_id_token(id_token)
+        access_token = token_data.get("access_token")
+        if not isinstance(access_token, str) or not access_token:
+            raise GoogleOAuthTokenError(
+                "Token exchange response missing access_token",
+            )
+        payload = await self._verify_id_token(id_token, access_token=access_token)
 
         # Validate nonce from the ID token against the stored nonce
         nonce_in_token = payload.get("nonce")
@@ -483,11 +488,12 @@ class GoogleOIDCService:
                 return key
         return None
 
-    async def _verify_id_token(self, id_token: str) -> dict[str, Any]:
+    async def _verify_id_token(self, id_token: str, access_token: str | None = None) -> dict[str, Any]:
         """Verify the Google ID token signature and claims.
 
         Signature verification uses Google's published JWKS via python-jose.
-        Claims verified: issuer, audience, expiry, nonce, azp (where
+        Claims verified: issuer, audience, expiry, at_hash (when present,
+        against access_token via python-jose), nonce, azp (where
         applicable), email_verified.
 
         Args:
@@ -558,6 +564,7 @@ class GoogleOIDCService:
                 options={"verify_signature": False, "verify_exp": True},
                 issuer=self._settings.google_oidc_issuer,
                 audience=self._settings.google_oidc_client_id,
+                access_token=access_token,
             )
         except JWTError as exc:
             raise GoogleOAuthTokenError(f"ID token claim verification failed: {exc}") from exc

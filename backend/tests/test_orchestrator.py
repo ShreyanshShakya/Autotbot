@@ -353,7 +353,9 @@ class TestMaxIterationHandling:
 
         assert result.status == ExecutionStatus.MAX_ITERATIONS_REACHED
         assert result.iterations == 2
-        assert len(result.tool_executions) == 2
+        # Final iteration is reserved for synthesis (tool_choice="none");
+        # a model that still requests tools there is not executed again.
+        assert len(result.tool_executions) == 1
         assert "Maximum iterations reached" in result.final_response
 
 

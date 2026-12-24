@@ -301,34 +301,39 @@ class GoogleOAuthService:
 
         if existing is None:
             user_connections = await self._connection_repository.list_by_user(user_id)
-            if any(item.status != GoogleConnectionStatus.REVOKED for item in user_connections):
+            if any(
+                item.status != GoogleConnectionStatus.REVOKED
+                and item.google_account_id != google_account_id
+                for item in user_connections
+            ):
                 raise GoogleOAuthError(
                     "Only one active Google Workspace account is supported per Autobot user. "
                     "Disconnect the existing account before connecting another."
                 )
 
-        if existing is not None:
-            # Update existing connection
-            connection = await self._connection_repository.update_credentials(
-                connection_id=existing.id,
-                user_id=user_id,
-                encrypted_credentials=encrypted,
-                granted_scopes=granted_scopes,
-                token_expiry=token_expiry,
-                status=GoogleConnectionStatus.CONNECTED,
+        # Transactional upsert; cross-user transfer only from explicitly
+        # configured stale dev/test owners, never silently.
+        connection = GoogleConnection(
+            user_id=user_id,
+            google_account_id=google_account_id,
+            google_email=google_email,
+            encrypted_credentials=encrypted,
+            granted_scopes=granted_scopes,
+            status=GoogleConnectionStatus.CONNECTED,
+            token_expiry=token_expiry,
+        )
+        try:
+            connection = await self._connection_repository.upsert_after_oauth_consent(
+                connection,
+                transfer_from_user_ids=(
+                    self._settings.google_connection_transfer_from
+                ),
             )
-        else:
-            # Create new connection
-            connection = GoogleConnection(
-                user_id=user_id,
-                google_account_id=google_account_id,
-                google_email=google_email,
-                encrypted_credentials=encrypted,
-                granted_scopes=granted_scopes,
-                status=GoogleConnectionStatus.CONNECTED,
-                token_expiry=token_expiry,
-            )
-            connection = await self._connection_repository.create(connection)
+        except ValueError as exc:
+            raise GoogleOAuthError(
+                "This Google account is already connected to another "
+                "Autobot user. Disconnect it there first."
+            ) from exc
 
         return connection
 

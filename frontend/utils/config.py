@@ -17,6 +17,7 @@ class AppConfig:
     api_base_url: str
     request_timeout_seconds: float
     health_check_interval_seconds: float
+    chat_timeout_seconds: float = 120.0
 
     @classmethod
     def from_env(cls) -> AppConfig:
@@ -41,6 +42,17 @@ class AppConfig:
             raise ValueError("AUTOBOT_REQUEST_TIMEOUT_SECONDS must be a number") from exc
 
         try:
+            chat_timeout_seconds = float(
+                os.getenv("AUTOBOT_CHAT_TIMEOUT_SECONDS", "120")
+            )
+        except ValueError as exc:
+            raise ValueError("AUTOBOT_CHAT_TIMEOUT_SECONDS must be a number") from exc
+        if request_timeout_seconds <= 0:
+            raise ValueError("AUTOBOT_REQUEST_TIMEOUT_SECONDS must be positive")
+        if chat_timeout_seconds <= 0:
+            raise ValueError("AUTOBOT_CHAT_TIMEOUT_SECONDS must be positive")
+
+        try:
             health_check_interval_seconds = float(
                 os.getenv("AUTOBOT_HEALTH_CHECK_INTERVAL_SECONDS", "30")
             )
@@ -50,6 +62,7 @@ class AppConfig:
         return cls(
             api_base_url=api_base_url,
             request_timeout_seconds=request_timeout_seconds,
+            chat_timeout_seconds=chat_timeout_seconds,
             health_check_interval_seconds=health_check_interval_seconds,
         )
 

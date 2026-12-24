@@ -259,6 +259,7 @@ class APIClient:
         params: dict[str, Any] | None = None,
         bearer_token: str | None = None,
         extra_headers: dict[str, str] | None = None,
+        timeout_seconds: float | None = None,
     ) -> httpx.Response:
         """Perform a POST request.
 
@@ -287,6 +288,11 @@ class APIClient:
                 json=json,
                 params=params,
                 headers=headers,
+                timeout=(
+                    httpx.Timeout(timeout_seconds)
+                    if timeout_seconds is not None
+                    else self._timeout
+                ),
             )
         except httpx.ConnectError as exc:
             raise APIConnectionError(f"Cannot reach backend at {self._base_url}") from exc

@@ -7,6 +7,7 @@ execute using the authenticated user's Google credentials.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from email.message import EmailMessage
 from email.policy import SMTP
@@ -88,7 +89,12 @@ class SearchEmailsTool(BaseTool):
 
     @property
     def description(self) -> str:
-        return "Search Gmail messages using Gmail's search query syntax"
+        return (
+            "Search Gmail messages and return sender, subject, date and snippet "
+            "for each match. Results are newest first and are usually enough to "
+            "identify the latest email; use get_email only when the full body is "
+            "needed. For 'latest email' use max_results=1."
+        )
 
     @property
     def permission(self) -> ToolPermission:
@@ -105,8 +111,12 @@ class SearchEmailsTool(BaseTool):
             arguments={
                 "query": ToolArgumentSchema(
                     type="string",
-                    description="Gmail search query (e.g., 'from:example.com is:unread')",
-                    required=True,
+                    description=(
+                        "Gmail search query (e.g., 'from:example.com is:unread'). "
+                        "Use 'in:inbox' for the latest inbox email."
+                    ),
+                    required=False,
+                    default="in:inbox",
                 ),
                 "max_results": ToolArgumentSchema(
                     type="integer",
@@ -126,17 +136,18 @@ class SearchEmailsTool(BaseTool):
 
     async def execute(self, arguments: dict[str, Any]) -> ToolResult:
         """Search Gmail messages using the Gmail API."""
-        query = arguments.get("query")
-        if not query or not isinstance(query, str):
+        query = arguments.get("query") or "in:inbox"
+        if not isinstance(query, str):
             return ToolResult(
                 success=False,
-                error="query is required and must be a string",
+                error="query must be a string",
             )
 
         try:
             max_results = int(arguments.get("max_results", 10))
         except (TypeError, ValueError):
             max_results = 10
+        max_results = max(1, min(max_results, 500))
 
         page_token = arguments.get("page_token")
 
@@ -151,39 +162,96 @@ class SearchEmailsTool(BaseTool):
                 "/gmail/v1/users/me/messages",
                 params={
                     "q": query,
-                    "maxResults": min(max_results, 500),
+                    "maxResults": max_results,
                     "pageToken": page_token,
                 },
             )
+            if response.status_code != 200:
+                return ToolResult(
+                    success=False,
+                    error=f"Gmail API error: {response.status_code}",
+                )
+
+            data = response.json()
+            messages = data.get("messages", [])
+            # Enrich with metadata so one search call is enough to answer
+            # "latest email" style requests. Without sender/subject/snippet
+            # the model must fetch messages one by one and can exhaust the
+            # agent iteration budget before answering. Cap enrichment to
+            # bound API calls; remaining entries keep their IDs.
+            results = await asyncio.gather(
+                *(
+                    self._fetch_metadata(client, m)
+                    if index < 10
+                    else self._id_only(m)
+                    for index, m in enumerate(messages)
+                )
+            )
         finally:
             await client.close()
-
-        if response.status_code != 200:
-            return ToolResult(
-                success=False,
-                error=f"Gmail API error: {response.status_code}",
-            )
-
-        data = response.json()
-        messages = data.get("messages", [])
-        results = [
-            {
-                "message_id": m.get("id"),
-                "thread_id": m.get("threadId"),
-            }
-            for m in messages
-        ]
 
         return ToolResult(
             success=True,
             data={
                 "query": query,
-                "messages": results,
+                "messages": list(results),
                 "count": len(results),
                 "next_page_token": data.get("nextPageToken"),
                 "result_size_estimate": data.get("resultSizeEstimate"),
             },
         )
+
+    @staticmethod
+    async def _id_only(message: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "message_id": message.get("id"),
+            "thread_id": message.get("threadId"),
+        }
+
+    @staticmethod
+    async def _fetch_metadata(
+        client: GoogleApiClient, message: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Fetch sender/subject/date/snippet for one search result.
+
+        Metadata failures degrade to the ID-only entry rather than failing
+        the whole search.
+        """
+        entry: dict[str, Any] = {
+            "message_id": message.get("id"),
+            "thread_id": message.get("threadId"),
+        }
+        message_id = message.get("id")
+        if not message_id:
+            return entry
+        try:
+            response = await client.get(
+                f"/gmail/v1/users/me/messages/{message_id}",
+                params={
+                    "format": "metadata",
+                    "metadataHeaders": ["From", "Subject", "Date"],
+                },
+            )
+        except Exception:
+            return entry
+        if response.status_code != 200:
+            return entry
+        data = response.json()
+        headers = (data.get("payload") or {}).get("headers", [])
+        header_map = {
+            str(h.get("name", "")).lower(): h.get("value")
+            for h in headers
+            if isinstance(h, dict)
+        }
+        entry.update(
+            {
+                "sender": header_map.get("from"),
+                "subject": header_map.get("subject"),
+                "date": header_map.get("date"),
+                "snippet": data.get("snippet"),
+            }
+        )
+        return entry
 
 
 class GetEmailTool(BaseTool):

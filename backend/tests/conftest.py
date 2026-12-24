@@ -11,6 +11,35 @@ from httpx import ASGITransport, AsyncClient
 
 
 @pytest.fixture(autouse=True)
+def isolate_settings_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Generator[None, None, None]:
+    """Keep tests hermetic from the developer's ``.env`` and shell environment.
+
+    ``Settings`` loads ``.env`` from the working directory plus OS
+    environment variables, so a real local configuration (APP_ENV,
+    DEBUG, DATABASE_PATH, Google OAuth/OIDC credentials, encryption
+    key, auth secret, ...) leaks into tests that construct ``Settings``
+    expecting defaults. That made default/configured assertions fail
+    only on machines with a populated ``.env``.
+
+    Disable the env file and delete every ``Settings`` field's
+    environment variable for the duration of each test. Tests that
+    need specific values pass them explicitly or set them with
+    ``monkeypatch``/``patch.dict`` inside the test, which still works
+    because those run after this fixture. Production configuration
+    loading is unchanged.
+    """
+    from app.core.config import Settings
+
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    for field_name in Settings.model_fields:
+        monkeypatch.delenv(field_name.upper(), raising=False)
+        monkeypatch.delenv(field_name.lower(), raising=False)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def clear_settings_cache() -> Generator[None, None, None]:
     """Clear settings cache before and after each test."""
     from app.core.config import get_settings

@@ -290,5 +290,73 @@ class TestGoogleConnectionRepository:
         with pytest.raises(GoogleConnectionNotFoundError):
             await repo.delete("nonexistent-connection-id", "user-0000000000000001")
 
+    async def test_upsert_after_oauth_consent_transfers_cross_user_connection(
+        self, repo: GoogleConnectionRepository
+    ) -> None:
+        original = _make_connection(user_id="user-0000000000000001")
+        await repo.create(original)
+
+        reconnect = _make_connection(user_id="user-0000000000000002").model_copy(
+            update={"encrypted_credentials": "new-encrypted-payload"}
+        )
+        upserted = await repo.upsert_after_oauth_consent(
+            reconnect, transfer_from_user_ids=frozenset({"user-0000000000000001"})
+        )
+
+        assert upserted.id == original.id
+        assert upserted.user_id == "user-0000000000000002"
+        assert upserted.encrypted_credentials == "new-encrypted-payload"
+        assert await repo.list_by_user("user-0000000000000001") == []
+        assert len(await repo.list_by_user("user-0000000000000002")) == 1
+
+    async def test_upsert_rejects_unauthorized_cross_user_transfer(
+        self, repo: GoogleConnectionRepository
+    ) -> None:
+        original = _make_connection(user_id="user-0000000000000001")
+        await repo.create(original)
+        with pytest.raises(ValueError, match="not authorized"):
+            await repo.upsert_after_oauth_consent(
+                _make_connection(user_id="user-0000000000000002")
+            )
+        kept = await repo.list_by_user("user-0000000000000001")
+        assert [item.id for item in kept] == [original.id]
+        assert await repo.list_by_user("user-0000000000000002") == []
+
+    async def test_upsert_after_oauth_consent_inserts_when_only_revoked_exists(
+        self, repo: GoogleConnectionRepository
+    ) -> None:
+        original = _make_connection()
+        await repo.create(original)
+        await repo.mark_revoked(original.id, original.user_id)
+
+        upserted = await repo.upsert_after_oauth_consent(_make_connection())
+
+        assert upserted.id != original.id
+        assert upserted.status == GoogleConnectionStatus.CONNECTED
+        connections = await repo.list_by_user(original.user_id)
+        assert {item.status for item in connections} == {
+            GoogleConnectionStatus.CONNECTED,
+            GoogleConnectionStatus.REVOKED,
+        }
+
+    async def test_upsert_after_oauth_consent_concurrent_callbacks(
+        self, repo: GoogleConnectionRepository
+    ) -> None:
+        import asyncio
+
+        results = await asyncio.gather(
+            repo.upsert_after_oauth_consent(
+                _make_connection(user_id="user-0000000000000001")
+            ),
+            repo.upsert_after_oauth_consent(
+                _make_connection(user_id="user-0000000000000001")
+            ),
+        )
+
+        assert results[0].id == results[1].id
+        assert results[0].last_refreshed_at is None
+        total = len(await repo.list_by_user("user-0000000000000001"))
+        assert total == 1
+
 
 __all__ = []

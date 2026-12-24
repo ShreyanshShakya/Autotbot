@@ -509,3 +509,16 @@ def test_api_client_constructs_with_bracketed_ipv6_no_proxy(monkeypatch: pytest.
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
     client = APIClient(base_url="http://localhost:8000")
     client.close()
+
+
+def test_config_chat_timeout_default_and_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AUTOBOT_CHAT_TIMEOUT_SECONDS", raising=False)
+    assert AppConfig.from_env().chat_timeout_seconds == 120.0
+    monkeypatch.setenv("AUTOBOT_CHAT_TIMEOUT_SECONDS", "45")
+    assert AppConfig.from_env().chat_timeout_seconds == 45.0
+
+
+def test_config_chat_timeout_must_be_positive(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTOBOT_CHAT_TIMEOUT_SECONDS", "0")
+    with pytest.raises(ValueError, match="must be positive"):
+        AppConfig.from_env()
