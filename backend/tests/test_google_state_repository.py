@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+from urllib.parse import parse_qs, urlparse
+from unittest.mock import AsyncMock, patch
 from pathlib import Path
 
 import pytest
@@ -12,6 +14,8 @@ from app.core.config import Settings
 from app.database import Database
 from app.database.serialization import serialize_timestamp, utc_now
 from app.integrations.google.credentials import GoogleCredentialManager
+from app.integrations.google.oauth import GoogleOAuthService
+from app.integrations.google.repository import GoogleConnectionRepository
 from app.integrations.google.state_repository import GoogleOAuthStateRepository
 
 
@@ -86,4 +90,60 @@ async def test_expired_oauth_state_is_rejected_and_deleted(tmp_path: Path) -> No
         cursor = await connection.execute("SELECT COUNT(*) FROM google_oauth_states")
         row = await cursor.fetchone()
     assert row[0] == 0
+    await database.close()
+
+
+
+@pytest.mark.asyncio
+async def test_oauth_service_uses_persistent_state_and_pkce(tmp_path: Path) -> None:
+    database = Database(str(tmp_path / "oauth-pkce.db"))
+    await database.initialize()
+    settings = Settings(
+        database_path=str(tmp_path / "oauth-pkce.db"),
+        google_oauth_client_id="client-id",
+        google_oauth_client_secret="client-secret",
+        google_oauth_redirect_uri="http://localhost:8000/api/v1/integrations/google/callback",
+        google_credential_encryption_key=Fernet.generate_key().decode(),
+    )
+    manager = GoogleCredentialManager(settings)
+    state_repository = GoogleOAuthStateRepository(database, manager)
+    connection_repository = GoogleConnectionRepository(database)
+    service = GoogleOAuthService(
+        settings,
+        manager,
+        connection_repository,
+        state_repository=state_repository,
+    )
+
+    url = await service.build_authorization_url_persistent("user-123")
+    query = parse_qs(urlparse(url).query)
+    assert query["code_challenge_method"] == ["S256"]
+    assert query["scope"][0].startswith("https://www.googleapis.com/auth/")
+    state = query["state"][0]
+
+    token_response = httpx.Response(
+        200,
+        json={
+            "access_token": "access-token",
+            "refresh_token": "refresh-token",
+            "scope": " ".join(service.scopes),
+            "expires_in": 3600,
+            "token_type": "Bearer",
+        },
+    )
+    user_response = httpx.Response(
+        200,
+        json={"id": "google-sub-123", "email": "person@example.com"},
+    )
+    with (
+        patch.object(service._http_client, "post", new=AsyncMock(return_value=token_response)) as post,
+        patch.object(service._http_client, "get", new=AsyncMock(return_value=user_response)),
+    ):
+        connection = await service.handle_callback("authorization-code", state)
+
+    assert connection.user_id == "user-123"
+    assert post.await_args.kwargs["data"]["code_verifier"]
+    with pytest.raises(Exception, match="invalid|used"):
+        await service.handle_callback("authorization-code", state)
+    await service.close()
     await database.close()
