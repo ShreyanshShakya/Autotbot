@@ -38,24 +38,24 @@ async def test_google_connections_are_owner_scoped_and_disconnect_is_local_first
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             manager = app.state.credential_manager
             repository = app.state.connection_repository
-        own = GoogleConnection(
-            user_id="owner-a",
-            google_account_id="google-a",
-            google_email="a@example.com",
-            encrypted_credentials=manager.encrypt(
-                {"access_token": "access-a", "refresh_token": "refresh-a"}
-            ),
-            granted_scopes="https://www.googleapis.com/auth/gmail.readonly",
-        )
-        other = GoogleConnection(
-            user_id="owner-b",
-            google_account_id="google-b",
-            google_email="b@example.com",
-            encrypted_credentials=manager.encrypt(
-                {"access_token": "access-b", "refresh_token": "refresh-b"}
-            ),
-            granted_scopes="https://www.googleapis.com/auth/gmail.readonly",
-        )
+            own = GoogleConnection(
+                user_id="owner-a",
+                google_account_id="google-a",
+                google_email="a@example.com",
+                encrypted_credentials=manager.encrypt(
+                    {"access_token": "access-a", "refresh_token": "refresh-a"}
+                ),
+                granted_scopes="https://www.googleapis.com/auth/gmail.readonly",
+            )
+            other = GoogleConnection(
+                user_id="owner-b",
+                google_account_id="google-b",
+                google_email="b@example.com",
+                encrypted_credentials=manager.encrypt(
+                    {"access_token": "access-b", "refresh_token": "refresh-b"}
+                ),
+                granted_scopes="https://www.googleapis.com/auth/gmail.readonly",
+            )
             await repository.create(own)
             await repository.create(other)
 
