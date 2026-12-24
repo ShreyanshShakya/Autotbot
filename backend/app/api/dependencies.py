@@ -18,6 +18,7 @@ from app.integrations.google.calendar.tools import (
 from app.integrations.google.gmail.tools import (
     CreateEmailDraftTool,
     GetEmailTool,
+    GetEmailThreadTool,
     SearchEmailsTool,
 )
 from app.integrations.google.sheets.tools import (
@@ -60,6 +61,7 @@ def get_tool_registry(
             SearchSheetDataTool(settings, token_manager, current_user.user_id),
             SearchEmailsTool(settings, token_manager, current_user.user_id),
             GetEmailTool(settings, token_manager, current_user.user_id),
+            GetEmailThreadTool(settings, token_manager, current_user.user_id),
             CreateEmailDraftTool(settings, token_manager, current_user.user_id),
             ListCalendarEventsTool(settings, token_manager, current_user.user_id),
             GetCalendarEventTool(settings, token_manager, current_user.user_id),
