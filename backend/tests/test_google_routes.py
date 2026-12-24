@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from cryptography.fernet import Fernet
 from httpx import ASGITransport, AsyncClient
-import pytest
 
 from app.auth.dependency import get_current_user
 from app.auth.models import User
