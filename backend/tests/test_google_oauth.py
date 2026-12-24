@@ -149,6 +149,8 @@ class TestGoogleOAuthService:
         service = GoogleOAuthService(settings, manager)
 
         scopes = service.scopes
+        assert "openid" in scopes
+        assert "email" in scopes
         assert "https://www.googleapis.com/auth/spreadsheets.readonly" in scopes
         assert "https://www.googleapis.com/auth/drive.metadata.readonly" in scopes
         assert "https://www.googleapis.com/auth/gmail.readonly" in scopes
@@ -169,7 +171,7 @@ class TestGoogleOAuthService:
             json={
                 "access_token": "ya29.a0AfH6SM...",
                 "refresh_token": "1//04e...",
-                "scope": "https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/gmail.readonly",
+                "scope": "openid email https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/gmail.readonly",
                 "expires_in": 3600,
                 "token_type": "Bearer",
             },
@@ -273,7 +275,7 @@ class TestGoogleOAuthService:
                 new=AsyncMock(
                     return_value=httpx.Response(
                         200,
-                        json={"id": "google-account-123", "email": "user@example.com"},
+                        json={"sub": "google-account-123", "email": "user@example.com", "email_verified": True},
                     )
                 ),
             ),
@@ -313,7 +315,7 @@ class TestGoogleOAuthService:
                 "access_token": "ya29.a0AfH6SM...",
                 "refresh_token": "1//04e...",
                 "scope": (
-                    "https://www.googleapis.com/auth/spreadsheets.readonly "
+                    "openid email https://www.googleapis.com/auth/spreadsheets.readonly "
                     "https://www.googleapis.com/auth/drive.metadata.readonly "
                     "https://www.googleapis.com/auth/gmail.readonly "
                     "https://www.googleapis.com/auth/gmail.compose "
@@ -332,7 +334,7 @@ class TestGoogleOAuthService:
                 new=AsyncMock(
                     return_value=httpx.Response(
                         200,
-                        json={"id": "google-account-123", "email": "user@example.com"},
+                        json={"sub": "google-account-123", "email": "user@example.com", "email_verified": True},
                     )
                 ),
             ),
@@ -382,7 +384,7 @@ class TestGoogleOAuthService:
                 new=AsyncMock(
                     return_value=httpx.Response(
                         200,
-                        json={"id": "google-account-123", "email": "user@example.com"},
+                        json={"sub": "google-account-123", "email": "user@example.com", "email_verified": True},
                     )
                 ),
             ),
@@ -420,7 +422,7 @@ class TestGoogleOAuthService:
                 "access_token": "ya29.a0AfH6SM...",
                 "refresh_token": "1//04e...",
                 "scope": (
-                    "https://www.googleapis.com/auth/spreadsheets.readonly "
+                    "openid email https://www.googleapis.com/auth/spreadsheets.readonly "
                     "https://www.googleapis.com/auth/gmail.readonly "
                     "https://www.googleapis.com/auth/gmail.compose "
                     "https://www.googleapis.com/auth/calendar.readonly "
@@ -439,7 +441,7 @@ class TestGoogleOAuthService:
                 new=AsyncMock(
                     return_value=httpx.Response(
                         200,
-                        json={"id": "google-account-123", "email": "user@example.com"},
+                        json={"sub": "google-account-123", "email": "user@example.com", "email_verified": True},
                     )
                 ),
             ),
@@ -489,7 +491,7 @@ class TestGoogleOAuthService:
                 new=AsyncMock(
                     return_value=httpx.Response(
                         200,
-                        json={"id": "google-account-123", "email": "user@example.com"},
+                        json={"sub": "google-account-123", "email": "user@example.com", "email_verified": True},
                     )
                 ),
             ),
