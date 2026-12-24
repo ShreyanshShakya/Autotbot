@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -76,6 +77,30 @@ async def test_oauth_state_is_bound_to_user_and_single_use(tmp_path: Path) -> No
     assert await repository.consume(state_a) == ("owner-a", verifier_a)
     assert await repository.consume(state_b) == ("owner-b", verifier_b)
     assert await repository.consume("unknown-state") is None
+    await database.close()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_oauth_state_consumption_succeeds_exactly_once(
+    tmp_path: Path,
+) -> None:
+    database = Database(str(tmp_path / "oauth-state-concurrent.db"))
+    await database.initialize()
+    settings = Settings(
+        database_path=str(tmp_path / "oauth-state-concurrent.db"),
+        google_credential_encryption_key=Fernet.generate_key().decode(),
+    )
+    repository = GoogleOAuthStateRepository(database, GoogleCredentialManager(settings))
+    await _create_user(database, "owner-a")
+    state, verifier, _ = await repository.issue("owner-a")
+
+    results = await asyncio.gather(
+        repository.consume(state),
+        repository.consume(state),
+    )
+
+    assert results.count(("owner-a", verifier)) == 1
+    assert results.count(None) == 1
     await database.close()
 
 
