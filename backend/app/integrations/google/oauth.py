@@ -230,8 +230,11 @@ class GoogleOAuthService:
         google_account_id, google_email = await self._get_user_info(access_token, id_token)
 
         # Validate granted scopes
-        granted_scopes = token_data.get("scope", "")
-        granted_scope_set = {s.strip() for s in granted_scopes.split() if s.strip()}
+        granted_scope_value = token_data.get("scope", "")
+        granted_scope_set = {
+            scope.strip() for scope in granted_scope_value.split() if scope.strip()
+        }
+        granted_scopes = ",".join(sorted(granted_scope_set))
         required_scopes = set(self.scopes)
         if not required_scopes.issubset(granted_scope_set):
             missing = required_scopes - granted_scope_set
@@ -246,7 +249,7 @@ class GoogleOAuthService:
             "refresh_token": token_data.get("refresh_token"),
             "token_type": token_data.get("token_type"),
             "expires_in": token_data.get("expires_in"),
-            "scope": granted_scopes,
+            "scope": " ".join(sorted(granted_scope_set)),
         }
 
         encrypted = self._credential_manager.encrypt(credentials_payload)
