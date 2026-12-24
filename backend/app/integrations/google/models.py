@@ -74,7 +74,7 @@ class GoogleConnection(BaseModel):
     @classmethod
     def _validate_scopes(cls, v: str) -> str:
         """Normalize scopes to a comma-separated list."""
-        scopes = [s.strip() for s in v.split(",") if s.strip()]
+        scopes = [scope for scope in v.replace(",", " ").split() if scope]
         return ",".join(scopes)
 
     @model_validator(mode="after")
@@ -99,7 +99,9 @@ class GoogleConnection(BaseModel):
 
     def scope_set(self) -> frozenset[str]:
         """Return the granted scopes as an immutable set."""
-        return frozenset(s.strip() for s in self.granted_scopes.split(",") if s.strip())
+        return frozenset(
+            scope for scope in self.granted_scopes.replace(",", " ").split() if scope
+        )
 
     def has_scope(self, scope: str) -> bool:
         """Check whether a specific scope is granted."""
