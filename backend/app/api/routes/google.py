@@ -68,6 +68,31 @@ async def authorize_google(
     return response
 
 
+@router.post(
+    "/authorize",
+    summary="Create a Google Workspace authorization URL",
+)
+async def create_google_authorization_url(
+    request: Request,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+) -> dict[str, str]:
+    """Return a short-lived Google authorization URL for the authenticated user."""
+    oauth_service = getattr(request.app.state, "oauth_service", None)
+    if oauth_service is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google Workspace authorization is unavailable",
+        )
+    try:
+        url = await oauth_service.build_authorization_url_persistent(current_user.user_id)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google Workspace authorization is unavailable",
+        ) from exc
+    return {"authorization_url": url}
+
+
 @router.get(
     "/callback",
     status_code=status.HTTP_200_OK,
