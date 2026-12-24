@@ -8,6 +8,7 @@ execute using the authenticated user's Google credentials.
 from __future__ import annotations
 
 import base64
+from email.message import EmailMessage
 from typing import Any
 
 from app.integrations.google.client import GoogleApiClient
@@ -495,18 +496,26 @@ class CreateEmailDraftTool(BaseTool):
         cc = arguments.get("cc")
         bcc = arguments.get("bcc")
 
-        # Build MIME message
-        mime_message = f"To: {to}\r\n"
-        if cc:
-            mime_message += f"Cc: {cc}\r\n"
-        if bcc:
-            mime_message += f"Bcc: {bcc}\r\n"
-        mime_message += f"Subject: {subject}\r\n"
-        mime_message += "\r\n"
-        mime_message += body
+        # Use the standard library MIME builder so headers are encoded safely.
+        # In particular, reject CR/LF header injection before any API request.
+        message = EmailMessage()
+        try:
+            message["To"] = to
+            if cc:
+                message["Cc"] = cc
+            if bcc:
+                message["Bcc"] = bcc
+            message["Subject"] = subject
+            message.set_content(body)
+        except (TypeError, ValueError):
+            return ToolResult(
+                success=False,
+                error="Email headers contain invalid values",
+                confirmed_no_side_effect=True,
+            )
 
-        # Base64url encode
-        raw = base64.urlsafe_b64encode(mime_message.encode("utf-8")).decode("utf-8")
+        # Gmail accepts unpadded base64url-encoded RFC 2822 message bytes.
+        raw = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii").rstrip("=")
 
         client = GoogleApiClient(
             self._settings,
