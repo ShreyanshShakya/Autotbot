@@ -77,7 +77,7 @@ class TokenManager:
         self._credential_manager = credential_manager
         self._connection_repository = connection_repository
         self._http_client = http_client or httpx.AsyncClient(
-            timeout=settings.google_api_timeout_seconds
+            timeout=settings.google_api_timeout_seconds, trust_env=False
         )
         self._refresh_locks: dict[str, asyncio.Lock] = {}
 

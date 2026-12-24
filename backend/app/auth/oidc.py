@@ -246,7 +246,7 @@ class GoogleOIDCService:
     ) -> None:
         self._settings = settings
         self._state_store = state_store or OAuthStateStore()
-        self._http_client = httpx.AsyncClient(timeout=settings.google_api_timeout_seconds)
+        self._http_client = httpx.AsyncClient(timeout=settings.google_api_timeout_seconds, trust_env=False)
         self._jwks_cache: dict[str, Any] | None = None
         self._jwks_cache_time: float | None = None
 

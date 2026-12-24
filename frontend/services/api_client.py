@@ -95,6 +95,7 @@ class APIClient:
             base_url=self._base_url,
             timeout=self._timeout,
             transport=transport,
+            trust_env=False,
         )
 
     @classmethod

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import traceback
 from typing import Annotated, Any, cast
 from uuid import uuid4
 
@@ -106,10 +107,15 @@ async def chat(
     except HTTPException:
         raise
     except Exception as exc:
-        logger.exception("Unhandled error in chat endpoint: %s", str(exc))
+        logger.error(
+            "Unhandled error in chat endpoint (exception_type=%s)\n"
+            "Traceback (most recent call last):\n%s",
+            type(exc).__name__,
+            "".join(traceback.format_tb(exc.__traceback__)),
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=str(exc),
+            detail="Chat request could not be completed",
         ) from exc
 
 

@@ -118,7 +118,7 @@ class GoogleOAuthService:
         self._connection_repository = connection_repository
         self._state_store = state_store or OAuthStateStore()
         self._state_repository = state_repository
-        self._http_client = httpx.AsyncClient(timeout=settings.google_api_timeout_seconds)
+        self._http_client = httpx.AsyncClient(timeout=settings.google_api_timeout_seconds, trust_env=False)
 
     @property
     def is_configured(self) -> bool:

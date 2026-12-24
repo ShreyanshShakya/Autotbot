@@ -159,7 +159,8 @@ async def oauth_callback(
                 details.get("required_scopes", []),
             )
         logger.error(
-            "Google OAuth callback failed (exception_type=%s)\\n%s",
+            "Google OAuth callback failed (exception_type=%s)\n"
+            "Traceback (most recent call last):\n%s",
             type(exc).__name__,
             "".join(traceback.format_tb(exc.__traceback__)),
         )
@@ -247,7 +248,7 @@ async def disconnect_google(
         import httpx
 
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
                 await client.post(
                     "https://oauth2.googleapis.com/revoke",
                     data={"token": access_token},

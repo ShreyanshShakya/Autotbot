@@ -40,6 +40,7 @@ class GoogleApiClient:
         self._base_url = base_url.rstrip("/")
         self._client = httpx.AsyncClient(
             timeout=timeout or settings.google_api_timeout_seconds,
+            trust_env=False,
         )
 
     async def _get_headers(self) -> dict[str, str]:

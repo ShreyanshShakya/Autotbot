@@ -2,6 +2,7 @@
 
 from typing import Any
 
+import httpx
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 
@@ -52,6 +53,7 @@ class LLMClient:
             self._client = AsyncOpenAI(
                 api_key=self._settings.openrouter_api_key,
                 base_url=self._settings.openrouter_base_url,
+                http_client=httpx.AsyncClient(trust_env=False, timeout=60.0),
             )
         return self._client
 

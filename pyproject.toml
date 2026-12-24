@@ -15,6 +15,7 @@ dependencies = [
     "PyJWT>=2.10.0,<3.0.0",
     "python-jose[cryptography]>=3.3.0,<4.0.0",
     "python-dotenv>=1.0.0,<2.0.0",
+    "cryptography>=42.0.0,<46.0.0",
 ]
 
 [project.optional-dependencies]

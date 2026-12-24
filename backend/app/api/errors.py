@@ -280,6 +280,10 @@ def _http_exception_handler(
         exc.status_code,
         ("Request failed", ErrorCode.HTTP_ERROR),
     )
+    # Surface the authored detail (all call sites use static strings) so the
+    # frontend can show actionable errors instead of a generic status label.
+    if isinstance(exc.detail, str) and exc.detail.strip():
+        message = exc.detail
     return _error_response(
         exc.status_code,
         code,

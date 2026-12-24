@@ -857,7 +857,7 @@ class TestOIDCSessionExchange:
                 json={"code": "valid-one-time-code"},
             )
             assert replay.status_code == 400
-            assert replay.json()["error"]["message"] == "Bad request"
+            assert replay.json()["error"]["message"] == "Authentication failed"
 
     def test_exchange_rejects_unknown_handoff_code(self, tmp_path: Any) -> None:
         app = _make_app(tmp_path)
@@ -873,7 +873,7 @@ class TestOIDCSessionExchange:
                 json={"code": "not-valid"},
             )
             assert response.status_code == 400
-            assert response.json()["error"]["message"] == "Bad request"
+            assert response.json()["error"]["message"] == "Authentication failed"
 
 
 class TestUnauthenticatedAccess:
