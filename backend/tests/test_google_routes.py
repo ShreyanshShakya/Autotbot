@@ -40,6 +40,17 @@ async def test_google_connections_are_owner_scoped_and_disconnect_is_local_first
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             manager = app.state.credential_manager
             repository = app.state.connection_repository
+            await app.state.user_repository.create_user(
+                "google-sub-owner-a",
+                "owner-a@example.com",
+                user_id="owner-a",
+            )
+            authorize_response = await client.post(
+                "/api/v1/integrations/google/authorize"
+            )
+            assert authorize_response.status_code == 200
+            assert authorize_response.headers["cache-control"] == "no-store"
+            assert "code_challenge_method=S256" in authorize_response.json()["authorization_url"]
             own = GoogleConnection(
                 user_id="owner-a",
                 google_account_id="google-a",
