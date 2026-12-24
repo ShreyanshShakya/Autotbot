@@ -146,7 +146,7 @@ async def test_oauth_service_uses_persistent_state_and_pkce(tmp_path: Path) -> N
     )
     user_response = httpx.Response(
         200,
-        json={"id": "google-sub-123", "email": "person@example.com"},
+        json={"sub": "google-sub-123", "email": "person@example.com", "email_verified": True},
     )
     with (
         patch.object(service._http_client, "post", new=AsyncMock(return_value=token_response)) as post,
