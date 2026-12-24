@@ -36,6 +36,7 @@ jobs:
           backend/app/api/routes/auth.py
           backend/app/api/routes/google.py
           backend/app/integrations/google/client.py
+          backend/app/integrations/google/models.py
           backend/app/integrations/google/oauth.py
           backend/app/integrations/google/state_repository.py
           backend/app/integrations/google/token_manager.py
