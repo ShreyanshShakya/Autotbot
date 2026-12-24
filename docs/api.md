@@ -457,8 +457,10 @@ event creation/update/deletion, and Sheets range writes are registered as
 before the tool is invoked. Gmail sending is deliberately not exposed: creating a
 draft does not send an email.
 
-The default Workspace consent requests Gmail read/compose, Calendar read/owned-event
-write, Drive spreadsheet metadata read, and Sheets read/write scopes. Existing
+List operations expose Google page tokens so the agent can continue through large
+mailboxes, calendars, and spreadsheet collections. The default Workspace consent
+requests Gmail read/compose, Calendar read/owned-event write, Drive spreadsheet
+metadata read, and Sheets read/write scopes. Existing
 connections that lack the Sheets write scope must reconnect and grant it before
 `write_sheet_range` can execute. OAuth consent, API enablement, and Google app
 verification/testing status depend on the external Google Cloud project and are
