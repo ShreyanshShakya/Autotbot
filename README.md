@@ -99,10 +99,10 @@ Tool Execution
 
 | Tool | Name | Permission | Approval | Scope |
 |------|------|------------|----------|-------|
-| List spreadsheets | `list_spreadsheets` | READ | NONE | `spreadsheets.readonly` + `drive.readonly` |
-| Get spreadsheet metadata | `get_spreadsheet_metadata` | READ | NONE | `spreadsheets.readonly` + `drive.readonly` |
-| Read sheet range | `read_sheet_range` | READ | NONE | `spreadsheets.readonly` + `drive.readonly` |
-| Search sheet data | `search_sheet_data` | READ | NONE | `spreadsheets.readonly` + `drive.readonly` |
+| List spreadsheets | `list_spreadsheets` | READ | NONE | `spreadsheets.readonly` + `drive.metadata.readonly` |
+| Get spreadsheet metadata | `get_spreadsheet_metadata` | READ | NONE | `spreadsheets.readonly` + `drive.metadata.readonly` |
+| Read sheet range | `read_sheet_range` | READ | NONE | `spreadsheets.readonly` + `drive.metadata.readonly` |
+| Search sheet data | `search_sheet_data` | READ | NONE | `spreadsheets.readonly` + `drive.metadata.readonly` |
 
 ### Gmail
 
@@ -425,7 +425,7 @@ The application requests the following scopes (comma-separated in `GOOGLE_OAUTH_
 | Integration | Scope |
 |-------------|-------|
 | Sheets | `https://www.googleapis.com/auth/spreadsheets.readonly` |
-| Drive listing | `https://www.googleapis.com/auth/drive.readonly` |
+| Drive listing | `https://www.googleapis.com/auth/drive.metadata.readonly` |
 | Gmail read | `https://www.googleapis.com/auth/gmail.readonly` |
 | Gmail draft creation | `https://www.googleapis.com/auth/gmail.compose` |
 | Calendar read | `https://www.googleapis.com/auth/calendar.readonly` |
