@@ -231,7 +231,10 @@ class GoogleOAuthService:
         google_account_id, google_email = await self._get_user_info(access_token, id_token)
 
         # Validate granted scopes
-        granted_scope_value = token_data.get("scope", "")
+        granted_scope_value = token_data.get("scope")
+        if granted_scope_value is None:
+            # Google may omit scope when it is identical to the requested scope.
+            granted_scope_value = " ".join(self.scopes)
         granted_scope_set = {
             scope.strip() for scope in granted_scope_value.split() if scope.strip()
         }
