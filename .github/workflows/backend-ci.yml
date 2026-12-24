@@ -5,6 +5,7 @@ on:
     branches:
       - master
       - feat/phase-1-auth-foundation
+      - feat/phase-2-3-workspace-integrations
   pull_request:
     branches:
       - master
@@ -33,6 +34,15 @@ jobs:
         run: >-
           ruff check
           backend/app/api/routes/auth.py
+          backend/app/api/routes/google.py
+          backend/app/integrations/google/client.py
+          backend/app/integrations/google/oauth.py
+          backend/app/integrations/google/state_repository.py
+          backend/app/integrations/google/token_manager.py
+          backend/app/integrations/google/gmail/tools.py
+          backend/app/integrations/google/calendar/tools.py
+          backend/app/integrations/google/sheets/tools.py
+          backend/app/database/schema.py
           backend/app/auth/dependency.py
           backend/app/auth/handoff.py
           backend/app/auth/models.py
@@ -42,10 +52,16 @@ jobs:
           backend/app/repositories/user_repository.py
           backend/app/repositories/session_repository.py
           backend/tests/test_security_regression.py
+          backend/tests/test_google_state_repository.py
+          backend/tests/test_google_routes.py
           backend/tests/test_auth_handoff.py
           backend/tests/test_api_security.py
           backend/tests/test_session_service.py
           backend/tests/test_session_repository.py
+          frontend/services/api_client.py
+          frontend/services/google_service.py
+          frontend/streamlit_app.py
+          frontend/tests/test_google_service.py
 
       - name: Install frontend dependencies
         run: python -m pip install -r frontend/requirements.txt
