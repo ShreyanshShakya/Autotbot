@@ -40,6 +40,24 @@ class TokenManagerError(Exception):
     """Base exception for token manager errors."""
 
 
+_SCOPE_IMPLICATIONS: dict[str, frozenset[str]] = {
+    "https://www.googleapis.com/auth/spreadsheets": frozenset(
+        {"https://www.googleapis.com/auth/spreadsheets.readonly"}
+    ),
+}
+
+
+def _scope_is_granted(required_scope: str, granted_scopes: set[str]) -> bool:
+    """Check exact scope grants plus documented broader-scope implications."""
+    if required_scope in granted_scopes:
+        return True
+    return any(
+        required_scope in implied_scopes
+        for granted_scope, implied_scopes in _SCOPE_IMPLICATIONS.items()
+        if granted_scope in granted_scopes
+    )
+
+
 class TokenManager:
     """Manage Google OAuth credential lifecycle for an authenticated user.
 
@@ -98,7 +116,10 @@ class TokenManager:
                 connection_id=connection.id,
             )
 
-        missing_scopes = set(required_scopes) - connection.scope_set()
+        granted_scopes = connection.scope_set()
+        missing_scopes = {
+            scope for scope in required_scopes if not _scope_is_granted(scope, granted_scopes)
+        }
         if missing_scopes:
             raise TokenManagerError(
                 "Google connection is missing required OAuth scopes",
