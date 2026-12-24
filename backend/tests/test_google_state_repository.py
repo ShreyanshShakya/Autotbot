@@ -159,7 +159,7 @@ async def test_oauth_service_uses_persistent_state_and_pkce(tmp_path: Path) -> N
     assert query["code_challenge_method"] == ["S256"]
     assert "openid" in query["scope"][0].split()
     assert "email" in query["scope"][0].split()
-    assert "https://www.googleapis.com/auth/spreadsheets.readonly" in query["scope"][0]
+    assert "https://www.googleapis.com/auth/spreadsheets" in query["scope"][0]
     state = query["state"][0]
 
     token_response = httpx.Response(
