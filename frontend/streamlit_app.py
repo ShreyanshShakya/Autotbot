@@ -3,13 +3,13 @@
 The frontend communicates with the FastAPI backend through HTTP services.
 The backend remains authoritative for authentication, conversation history,
 approval ownership, lifecycle transitions, and execution outcomes. Google
-Google Workspace connections are managed through authenticated backend endpoints.
+Workspace connections are managed through authenticated backend endpoints.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import streamlit as st
 from services.api_client import (
@@ -49,7 +49,6 @@ from state import (
     set_token_expires_at,
     set_token_received_at,
 )
-
 from utils.config import AppConfig
 
 PAGE_TITLE = "Autobot"
@@ -173,7 +172,7 @@ def _render_login_form(auth_service: AuthService) -> None:
                 "role": auth_result.role,
             }
         )
-        set_token_received_at(datetime.now(timezone.utc))  # noqa: UP017
+        set_token_received_at(datetime.now(UTC))  # noqa: UP017
         set_token_expires_at(auth_result.expires_at)
 
         st.success(f"Logged in as {auth_result.user_id}")
@@ -605,12 +604,15 @@ def _render_approval_action_results(
             # Approved items no longer appear in GET /approvals/pending.
             # Keep the approved ID in session action results and execute from
             # here, using the backend's owner-scoped current state as authority.
-            if status == "approved" and approval_service is not None:
-                if st.button(
+            if (
+                status == "approved"
+                and approval_service is not None
+                and st.button(
                     "Execute approved action",
                     key=f"execute_approved_{approval_id}",
                     use_container_width=True,
-                ):
+                )
+            ):
                     try:
                         current = approval_service.get_by_id(
                             approval_id, bearer_token=get_access_token()
