@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from app.core.config import Settings
+from app.core.http_client import make_async_client
 from app.integrations.google.token_manager import TokenManager
 
 
@@ -38,10 +39,7 @@ class GoogleApiClient:
         self._user_id = user_id
         self._required_scopes = required_scopes
         self._base_url = base_url.rstrip("/")
-        self._client = httpx.AsyncClient(
-            timeout=timeout or settings.google_api_timeout_seconds,
-            trust_env=False,
-        )
+        self._client = make_async_client(timeout=timeout or settings.google_api_timeout_seconds)
 
     async def _get_headers(self) -> dict[str, str]:
         """Resolve valid credentials and build authorization headers."""

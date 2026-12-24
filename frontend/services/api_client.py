@@ -15,6 +15,7 @@ Responsibilities:
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import httpx
@@ -91,12 +92,28 @@ class APIClient:
         self._base_url = base_url.rstrip("/")
         self._timeout = httpx.Timeout(timeout_seconds)
         self._bearer_token = bearer_token
-        self._client = httpx.Client(
-            base_url=self._base_url,
-            timeout=self._timeout,
-            transport=transport,
-            trust_env=False,
-        )
+        # Sanitize bracketed-IPv6 NO_PROXY only during construction so
+        # httpx does not crash, while keeping proxy/CA env behaviour.
+        _saved = {k: os.environ.get(k) for k in ("NO_PROXY", "no_proxy")}
+        for _k, _v in _saved.items():
+            if _v:
+                os.environ[_k] = ",".join(
+                    (part.strip()[1:].replace("]", "", 1)
+                     if part.strip().startswith("[") else part.strip())
+                    for part in _v.split(",") if part.strip()
+                )
+        try:
+            self._client = httpx.Client(
+                base_url=self._base_url,
+                timeout=self._timeout,
+                transport=transport,
+            )
+        finally:
+            for _k, _v in _saved.items():
+                if _v is None:
+                    os.environ.pop(_k, None)
+                else:
+                    os.environ[_k] = _v
 
     @classmethod
     def from_config(

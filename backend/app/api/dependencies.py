@@ -1,5 +1,7 @@
 """FastAPI dependencies for shared approval engine application services."""
 
+from collections.abc import AsyncGenerator
+
 from fastapi import Depends, Request
 
 from app.agent.orchestrator import AgentOrchestrator
@@ -149,23 +151,27 @@ def get_idempotency_repository(request: Request) -> IdempotencyRepository:
     return repo
 
 
-def get_agent_orchestrator(
+async def get_agent_orchestrator(
     request: Request,
     registry: ToolRegistry = Depends(get_tool_registry),  # noqa: B008
     approval_service: ApprovalService = Depends(get_approval_service),  # noqa: B008
-) -> AgentOrchestrator:
-    """Return an agent orchestrator wired to the request-scoped registry.
+) -> AsyncGenerator[AgentOrchestrator, None]:
+    """Yield an agent orchestrator wired to the request-scoped registry.
 
     Uses the per-request registry (built by ``get_tool_registry``) so the
     orchestrator shares the same user-scoped Google tools as the approval
     service, rather than the shared mock-only registry from app state.
     """
     settings = getattr(request.app.state, "settings", None)
-    return AgentOrchestrator(
+    orchestrator = AgentOrchestrator(
         registry=registry,
         settings=settings,
         approval_service=approval_service,
     )
+    try:
+        yield orchestrator
+    finally:
+        await orchestrator.close()
 
 
 __all__ = [

@@ -41,6 +41,20 @@ _SAFE_DETAIL_KEYS = frozenset(
     }
 )
 _MAX_VALIDATION_ERRORS = 50
+_SAFE_HTTP_DETAILS = frozenset({
+    "Authentication failed", "Authentication handoff is not initialized",
+    "Authentication services are not initialized", "Chat request could not be completed",
+    "Connection not found", "Conversation not found or not owned by you",
+    "Frontend redirect URL is invalid", "Google OIDC service is not initialized",
+    "Google OAuth service is not initialized",
+    "Google Workspace authorization could not be completed",
+    "Google Workspace authorization is unavailable",
+    "Google Workspace integration is unavailable",
+    "Idempotency key already in use with different payload or in progress",
+    "Request already in progress", "Token issuance is disabled in production",
+    "User repository is not initialized",
+    "message is required and must be a non-empty string",
+})
 _HTTP_STATUS_MESSAGES = {
     400: ("Bad request", ErrorCode.HTTP_ERROR),
     401: ("Unauthorized", ErrorCode.HTTP_ERROR),
@@ -280,9 +294,9 @@ def _http_exception_handler(
         exc.status_code,
         ("Request failed", ErrorCode.HTTP_ERROR),
     )
-    # Surface the authored detail (all call sites use static strings) so the
-    # frontend can show actionable errors instead of a generic status label.
-    if isinstance(exc.detail, str) and exc.detail.strip():
+    # Surface only allowlisted authored details; any dynamic detail (provider
+    # text, paths, DB errors, tokens) falls back to the generic status label.
+    if isinstance(exc.detail, str) and exc.detail in _SAFE_HTTP_DETAILS:
         message = exc.detail
     return _error_response(
         exc.status_code,

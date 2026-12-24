@@ -74,6 +74,9 @@ class AgentOrchestrator:
         """Maximum execution iterations."""
         return self._max_iterations
 
+    async def close(self) -> None:
+        await self._llm_client.close()
+
     def is_ready(self) -> bool:
         """Check if orchestrator is ready for execution."""
         return self._llm_client.is_configured()

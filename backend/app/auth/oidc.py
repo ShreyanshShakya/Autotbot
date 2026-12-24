@@ -37,6 +37,7 @@ from jose.exceptions import JWKError
 from jose.utils import base64url_decode
 
 from app.core.config import Settings
+from app.core.http_client import make_async_client
 from app.integrations.google.exceptions import (
     GoogleOAuthError,
     GoogleOAuthStateError,
@@ -246,7 +247,7 @@ class GoogleOIDCService:
     ) -> None:
         self._settings = settings
         self._state_store = state_store or OAuthStateStore()
-        self._http_client = httpx.AsyncClient(timeout=settings.google_api_timeout_seconds, trust_env=False)
+        self._http_client = make_async_client(timeout=settings.google_api_timeout_seconds)
         self._jwks_cache: dict[str, Any] | None = None
         self._jwks_cache_time: float | None = None
 

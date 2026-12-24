@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.auth.dependency import get_current_user
+from app.core.http_client import make_async_client
 from app.auth.models import User
 from app.integrations.google.exceptions import GoogleScopeError
 
@@ -248,7 +249,7 @@ async def disconnect_google(
         import httpx
 
         try:
-            async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
+            async with make_async_client(timeout=10.0) as client:
                 await client.post(
                     "https://oauth2.googleapis.com/revoke",
                     data={"token": access_token},

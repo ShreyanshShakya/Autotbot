@@ -7,6 +7,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 
 from app.core.config import Settings, get_settings
+from app.core.http_client import make_async_client
 from app.core.exceptions import ConfigurationError, LLMError
 from app.tools.registry import get_registry
 
@@ -41,6 +42,7 @@ class LLMClient:
     def __init__(self, settings: Settings | None = None) -> None:
         self._settings = settings or get_settings()
         self._client: AsyncOpenAI | None = None
+        self._http_client: httpx.AsyncClient | None = None
 
     @property
     def client(self) -> AsyncOpenAI:
@@ -53,9 +55,21 @@ class LLMClient:
             self._client = AsyncOpenAI(
                 api_key=self._settings.openrouter_api_key,
                 base_url=self._settings.openrouter_base_url,
-                http_client=httpx.AsyncClient(trust_env=False, timeout=60.0),
+                http_client=self._get_http_client(),
             )
         return self._client
+
+    def _get_http_client(self) -> httpx.AsyncClient:
+        if self._http_client is None:
+            self._http_client = make_async_client(timeout=60.0)
+        return self._http_client
+
+    async def close(self) -> None:
+        """Close the explicitly supplied httpx client (OpenAI does not own it)."""
+        if self._http_client is not None:
+            await self._http_client.aclose()
+            self._http_client = None
+        self._client = None
 
     def is_configured(self) -> bool:
         """Check if client is configured with credentials."""

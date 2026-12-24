@@ -68,6 +68,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     oauth_service: GoogleOAuthService | None = None
     token_manager: TokenManager | None = None
+    oidc_service = None
 
     database = Database(
         settings.database_path,
@@ -161,6 +162,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await oauth_service.close()
         if token_manager is not None:
             await token_manager.close()
+        if oidc_service is not None:
+            await oidc_service.close()
         await database.close()
         print(f"Shutting down {settings.app_name}")
 

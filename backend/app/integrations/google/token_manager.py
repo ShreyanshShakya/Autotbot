@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 
 from app.core.config import Settings
+from app.core.http_client import make_async_client
 from app.database.serialization import utc_now
 from app.integrations.google.credentials import GoogleCredentialManager
 from app.integrations.google.exceptions import (
@@ -76,9 +77,7 @@ class TokenManager:
         self._settings = settings
         self._credential_manager = credential_manager
         self._connection_repository = connection_repository
-        self._http_client = http_client or httpx.AsyncClient(
-            timeout=settings.google_api_timeout_seconds, trust_env=False
-        )
+        self._http_client = http_client or make_async_client(timeout=settings.google_api_timeout_seconds)
         self._refresh_locks: dict[str, asyncio.Lock] = {}
 
     async def get_valid_credentials(

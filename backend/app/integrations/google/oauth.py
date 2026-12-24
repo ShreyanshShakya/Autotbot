@@ -25,6 +25,7 @@ from urllib.parse import urlencode
 import httpx
 
 from app.core.config import Settings
+from app.core.http_client import make_async_client
 from app.integrations.google.credentials import GoogleCredentialManager
 from app.integrations.google.exceptions import (
     GoogleOAuthError,
@@ -118,7 +119,7 @@ class GoogleOAuthService:
         self._connection_repository = connection_repository
         self._state_store = state_store or OAuthStateStore()
         self._state_repository = state_repository
-        self._http_client = httpx.AsyncClient(timeout=settings.google_api_timeout_seconds, trust_env=False)
+        self._http_client = make_async_client(timeout=settings.google_api_timeout_seconds)
 
     @property
     def is_configured(self) -> bool:
