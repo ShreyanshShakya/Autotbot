@@ -105,7 +105,6 @@ async def test_expired_oauth_state_is_rejected_and_deleted(tmp_path: Path) -> No
     await database.close()
 
 
-
 @pytest.mark.asyncio
 async def test_oauth_service_uses_persistent_state_and_pkce(tmp_path: Path) -> None:
     database = Database(str(tmp_path / "oauth-pkce.db"))
@@ -131,7 +130,9 @@ async def test_oauth_service_uses_persistent_state_and_pkce(tmp_path: Path) -> N
     url = await service.build_authorization_url_persistent("user-123")
     query = parse_qs(urlparse(url).query)
     assert query["code_challenge_method"] == ["S256"]
-    assert query["scope"][0].startswith("https://www.googleapis.com/auth/")
+    assert "openid" in query["scope"][0].split()
+    assert "email" in query["scope"][0].split()
+    assert "https://www.googleapis.com/auth/spreadsheets.readonly" in query["scope"][0]
     state = query["state"][0]
 
     token_response = httpx.Response(
@@ -149,7 +150,11 @@ async def test_oauth_service_uses_persistent_state_and_pkce(tmp_path: Path) -> N
         json={"sub": "google-sub-123", "email": "person@example.com", "email_verified": True},
     )
     with (
-        patch.object(service._http_client, "post", new=AsyncMock(return_value=token_response)) as post,
+        patch.object(
+            service._http_client,
+            "post",
+            new=AsyncMock(return_value=token_response),
+        ) as post,
         patch.object(service._http_client, "get", new=AsyncMock(return_value=user_response)),
     ):
         connection = await service.handle_callback("authorization-code", state)
