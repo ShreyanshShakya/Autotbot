@@ -272,7 +272,7 @@ class TestGoogleOIDCServiceAuthorizationUrl:
         assert "response_type=code" in url
         assert "scope=openid+email" in url
         assert "client_id=test-client-id" in url
-        assert "redirect_uri=http://localhost:8000/auth/google/callback" in url
+        assert "redirect_uri=http%3A%2F%2Flocalhost%3A8000%2Fauth%2Fgoogle%2Fcallback" in url
         assert "state=" in url
         assert "nonce=" in url
         assert "access_type" not in url
