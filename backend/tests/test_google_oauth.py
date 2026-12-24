@@ -171,7 +171,7 @@ class TestGoogleOAuthService:
             json={
                 "access_token": "ya29.a0AfH6SM...",
                 "refresh_token": "1//04e...",
-                "scope": "openid email https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/gmail.readonly",
+                "scope": "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/gmail.readonly",
                 "expires_in": 3600,
                 "token_type": "Bearer",
             },
