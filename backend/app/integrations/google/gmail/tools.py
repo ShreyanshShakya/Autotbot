@@ -59,7 +59,7 @@ def _extract_message_content(payload: dict[str, Any]) -> tuple[str, str, list[di
                 visit(child)
 
     visit(payload)
-    return "\\n".join(text_parts), "\\n".join(html_parts), attachments
+    return "\n".join(text_parts), "\n".join(html_parts), attachments
 
 
 class SearchEmailsTool(BaseTool):
