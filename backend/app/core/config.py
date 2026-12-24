@@ -84,7 +84,7 @@ class Settings(BaseSettings):
             "https://www.googleapis.com/auth/gmail.readonly,"
             "https://www.googleapis.com/auth/gmail.compose,"
             "https://www.googleapis.com/auth/calendar.readonly,"
-            "https://www.googleapis.com/auth/calendar.events"
+            "https://www.googleapis.com/auth/calendar.events.owned"
         ),
         description="Comma-separated Google OAuth scopes",
     )
