@@ -571,7 +571,21 @@ class WriteSheetRangeTool(BaseTool):
             arguments={
                 "spreadsheet_id": ToolArgumentSchema(type="string", description="Spreadsheet ID", required=True),
                 "range": ToolArgumentSchema(type="string", description="Target A1 notation range", required=True),
-                "values": ToolArgumentSchema(type="array", description="Two-dimensional array of cell values", required=True),
+                "values": ToolArgumentSchema(
+                    type="array",
+                    description="Two-dimensional array of cell values; provide each cell as text (USER_ENTERED parses numbers, dates, and formulas)",
+                    required=True,
+                    items=ToolArgumentSchema(
+                        type="array",
+                        description="A row of cell values",
+                        required=True,
+                        items=ToolArgumentSchema(
+                            type="string",
+                            description="Cell value",
+                            required=True,
+                        ),
+                    ),
+                ),
                 "value_input_option": ToolArgumentSchema(
                     type="string",
                     description="RAW stores values literally; USER_ENTERED parses formulas and dates",
