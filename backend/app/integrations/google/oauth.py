@@ -37,7 +37,7 @@ from app.integrations.google.state_repository import GoogleOAuthStateRepository
 
 GOOGLE_AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
-GOOGLE_USERINFO_ENDPOINT = "https://www.googleapis.com/oauth2/v2/userinfo"
+GOOGLE_USERINFO_ENDPOINT = "https://openidconnect.googleapis.com/v1/userinfo"
 
 # State token TTL: 10 minutes
 _STATE_TTL_SECONDS = 600
@@ -363,13 +363,17 @@ class GoogleOAuthService:
             )
 
         user_info = response.json()
-        google_account_id = user_info.get("id")
+        google_account_id = user_info.get("sub") or user_info.get("id")
         google_email = user_info.get("email")
 
-        if not google_account_id or not google_email:
+        if (
+            not google_account_id
+            or not google_email
+            or user_info.get("email_verified") is not True
+        ):
             raise GoogleOAuthTokenError(
-                "User info response missing id or email",
-                {"response": user_info},
+                "Google user info is missing a stable subject or verified email",
+                {"missing_identity": not bool(google_account_id), "verified_email": False},
             )
 
         return google_account_id, google_email
