@@ -86,6 +86,26 @@ class GoogleApiClient:
         url = f"{self._base_url}{path}"
         return await self._client.post(url, json=json, headers=auth_headers)
 
+    async def put(self, path: str, *, json: dict[str, Any] | None = None, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None) -> httpx.Response:
+        """Perform an authenticated PUT request."""
+        auth_headers = await self._get_headers()
+        if headers:
+            auth_headers.update(headers)
+        return await self._client.put(f"{self._base_url}{path}", json=json, params=params, headers=auth_headers)
+
+    async def patch(self, path: str, *, json: dict[str, Any] | None = None, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None) -> httpx.Response:
+        """Perform an authenticated PATCH request."""
+        auth_headers = await self._get_headers()
+        if headers:
+            auth_headers.update(headers)
+        return await self._client.patch(f"{self._base_url}{path}", json=json, params=params, headers=auth_headers)
+
+    async def delete(self, path: str, *, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None) -> httpx.Response:
+        """Perform an authenticated DELETE request."""
+        auth_headers = await self._get_headers()
+        if headers:
+            auth_headers.update(headers)
+        return await self._client.delete(f"{self._base_url}{path}", params=params, headers=auth_headers)
     async def close(self) -> None:
         """Close the underlying HTTP client."""
         await self._client.aclose()
