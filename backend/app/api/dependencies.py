@@ -10,6 +10,8 @@ from app.auth.dependency import get_current_user
 from app.auth.models import User
 from app.integrations.google.calendar.tools import (
     CreateCalendarEventTool,
+    UpdateCalendarEventTool,
+    DeleteCalendarEventTool,
     GetCalendarEventTool,
     ListCalendarEventsTool,
 )
@@ -22,6 +24,7 @@ from app.integrations.google.sheets.tools import (
     GetSpreadsheetMetadataTool,
     ListSpreadsheetsTool,
     ReadSheetRangeTool,
+    WriteSheetRangeTool,
     SearchSheetDataTool,
 )
 from app.repositories.approval_repository import ApprovalRepository
@@ -53,6 +56,7 @@ def get_tool_registry(
             ListSpreadsheetsTool(settings, token_manager, current_user.user_id),
             GetSpreadsheetMetadataTool(settings, token_manager, current_user.user_id),
             ReadSheetRangeTool(settings, token_manager, current_user.user_id),
+            WriteSheetRangeTool(settings, token_manager, current_user.user_id),
             SearchSheetDataTool(settings, token_manager, current_user.user_id),
             SearchEmailsTool(settings, token_manager, current_user.user_id),
             GetEmailTool(settings, token_manager, current_user.user_id),
@@ -60,6 +64,8 @@ def get_tool_registry(
             ListCalendarEventsTool(settings, token_manager, current_user.user_id),
             GetCalendarEventTool(settings, token_manager, current_user.user_id),
             CreateCalendarEventTool(settings, token_manager, current_user.user_id),
+            UpdateCalendarEventTool(settings, token_manager, current_user.user_id),
+            DeleteCalendarEventTool(settings, token_manager, current_user.user_id),
         ]
         # Shared (explicitly registered) tools take precedence over
         # auto-added Google Workspace tools. Skip any Google tool whose
