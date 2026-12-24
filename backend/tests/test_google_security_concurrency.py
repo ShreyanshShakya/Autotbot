@@ -144,7 +144,7 @@ def _make_connection(
         encrypted_credentials="encrypted-payload",
         granted_scopes=(
             "https://www.googleapis.com/auth/spreadsheets.readonly,"
-            "https://www.googleapis.com/auth/drive.readonly,"
+            "https://www.googleapis.com/auth/drive.metadata.readonly,"
             "https://www.googleapis.com/auth/gmail.readonly,"
             "https://www.googleapis.com/auth/gmail.compose,"
             "https://www.googleapis.com/auth/calendar.readonly,"
