@@ -83,6 +83,11 @@ class ListCalendarEventsTool(BaseTool):
                     required=False,
                     default=10,
                 ),
+                "page_token": ToolArgumentSchema(
+                    type="string",
+                    description="Page token returned by the previous list request",
+                    required=False,
+                ),
             },
             permission=self.permission,
             approval=self.approval,
@@ -93,6 +98,7 @@ class ListCalendarEventsTool(BaseTool):
         calendar_id = arguments.get("calendar_id", "primary")
         time_min = arguments.get("time_min")
         time_max = arguments.get("time_max")
+        page_token = arguments.get("page_token")
         if not time_min or not isinstance(time_min, str):
             return ToolResult(
                 success=False,
@@ -121,9 +127,10 @@ class ListCalendarEventsTool(BaseTool):
                 params={
                     "timeMin": time_min,
                     "timeMax": time_max,
-                    "maxResults": min(max_results, 2500),
+                    "maxResults": min(max(max_results, 1), 2500),
                     "singleEvents": "true",
                     "orderBy": "startTime",
+                    **({"pageToken": page_token} if page_token else {}),
                 },
             )
         finally:
