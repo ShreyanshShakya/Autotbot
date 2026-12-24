@@ -248,8 +248,14 @@ class GoogleOAuthService:
         }
         granted_scopes = ",".join(sorted(granted_scope_set))
         required_scopes = set(self.scopes)
-        if not required_scopes.issubset(granted_scope_set):
-            missing = required_scopes - granted_scope_set
+        normalized_granted_scopes = {
+            _normalize_scope(scope) for scope in granted_scope_set
+        }
+        normalized_required_scopes = {
+            _normalize_scope(scope) for scope in required_scopes
+        }
+        if not normalized_required_scopes.issubset(normalized_granted_scopes):
+            missing = normalized_required_scopes - normalized_granted_scopes
             raise GoogleScopeError(
                 f"Required OAuth scopes not granted: {', '.join(sorted(missing))}",
                 {
