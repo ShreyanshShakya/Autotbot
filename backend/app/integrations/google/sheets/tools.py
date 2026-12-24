@@ -601,20 +601,15 @@ class WriteSheetRangeTool(BaseTool):
 
         from urllib.parse import quote
 
+        encoded_spreadsheet_id = quote(spreadsheet_id, safe="")
+        encoded_range = quote(range_name, safe="!:$'")
         client = GoogleApiClient(
             self._settings, self._token_manager, self._user_id,
             required_scopes=("https://www.googleapis.com/auth/spreadsheets",),
         )
         try:
             response = await client.put(
-                f"/sheets/v4/spreadsheets/{quote(spreadsheet_id, safe='')}/values/{quote(range_name, safe="!:
-    "ListSpreadsheetsTool",
-    "GetSpreadsheetMetadataTool",
-    "ReadSheetRangeTool",
-    "SearchSheetDataTool",
-    "WriteSheetRangeTool",
-]
-")}",
+                f"/sheets/v4/spreadsheets/{encoded_spreadsheet_id}/values/{encoded_range}",
                 params={"valueInputOption": option},
                 json={"majorDimension": "ROWS", "values": values},
             )
@@ -640,4 +635,5 @@ __all__ = [
     "GetSpreadsheetMetadataTool",
     "ReadSheetRangeTool",
     "SearchSheetDataTool",
+    "WriteSheetRangeTool",
 ]
