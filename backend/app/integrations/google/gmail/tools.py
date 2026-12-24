@@ -301,6 +301,100 @@ class GetEmailTool(BaseTool):
         )
 
 
+
+class GetEmailThreadTool(BaseTool):
+    """Retrieve all messages in a Gmail thread."""
+
+    def __init__(self, settings: Any, token_manager: TokenManager, user_id: str) -> None:
+        self._settings = settings
+        self._token_manager = token_manager
+        self._user_id = user_id
+
+    @property
+    def name(self) -> str:
+        return "get_email_thread"
+
+    @property
+    def description(self) -> str:
+        return "Retrieve all messages and bodies in a Gmail conversation thread"
+
+    @property
+    def permission(self) -> ToolPermission:
+        return ToolPermission.READ
+
+    @property
+    def approval(self) -> ToolApproval:
+        return ToolApproval.NONE
+
+    def get_schema(self) -> ToolSchema:
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            arguments={
+                "thread_id": ToolArgumentSchema(
+                    type="string",
+                    description="Gmail thread ID returned by search_emails",
+                    required=True,
+                ),
+            },
+            permission=self.permission,
+            approval=self.approval,
+        )
+
+    async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+        thread_id = arguments.get("thread_id")
+        if not isinstance(thread_id, str) or not thread_id.strip():
+            return ToolResult(success=False, error="thread_id is required", confirmed_no_side_effect=True)
+
+        from urllib.parse import quote
+
+        client = GoogleApiClient(
+            self._settings, self._token_manager, self._user_id,
+            required_scopes=("https://www.googleapis.com/auth/gmail.readonly",),
+        )
+        try:
+            response = await client.get(
+                f"/gmail/v1/users/me/threads/{quote(thread_id, safe='')}",
+                params={"format": "full"},
+            )
+        finally:
+            await client.close()
+        if response.status_code == 404:
+            return ToolResult(success=False, error="Gmail thread not found or not accessible", confirmed_no_side_effect=True)
+        if response.status_code != 200:
+            return ToolResult(success=False, error=f"Gmail API error: {response.status_code}")
+
+        data = response.json()
+        messages: list[dict[str, Any]] = []
+        for message in data.get("messages", []):
+            payload = message.get("payload", {})
+            header_map = {
+                str(item.get("name", "")).lower(): item.get("value", "")
+                for item in payload.get("headers", [])
+            }
+            body_text, body_html, attachments = _extract_message_content(payload)
+            messages.append({
+                "message_id": message.get("id"),
+                "sender": header_map.get("from"),
+                "recipients": header_map.get("to"),
+                "cc": header_map.get("cc"),
+                "subject": header_map.get("subject"),
+                "date": header_map.get("date"),
+                "body_text": body_text,
+                "body_html": body_html,
+                "attachments": attachments,
+                "snippet": message.get("snippet"),
+            })
+        return ToolResult(
+            success=True,
+            data={
+                "thread_id": data.get("id", thread_id),
+                "message_count": len(messages),
+                "messages": messages,
+            },
+        )
+
+
 class CreateEmailDraftTool(BaseTool):
     """Create a Gmail draft message.
 
@@ -452,5 +546,6 @@ class CreateEmailDraftTool(BaseTool):
 __all__ = [
     "SearchEmailsTool",
     "GetEmailTool",
+    "GetEmailThreadTool",
     "CreateEmailDraftTool",
 ]
