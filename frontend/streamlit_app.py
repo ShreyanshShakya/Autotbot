@@ -328,7 +328,6 @@ def _render_google_workspace_panel(client: APIClient) -> None:
                         st.error(str(exc))
 
 
-
 def _render_chat_interface(chat_service: ChatService) -> None:
     """Render the chat interface for authenticated users.
 
@@ -621,39 +620,39 @@ def _render_approval_action_results(
                     use_container_width=True,
                 )
             ):
-                    try:
-                        current = approval_service.get_by_id(
+                try:
+                    current = approval_service.get_by_id(
+                        approval_id, bearer_token=get_access_token()
+                    )
+                    if current is None:
+                        st.error("Approval no longer exists or is inaccessible.")
+                    elif current.status != "approved":
+                        st.warning(
+                            f"Execution is unavailable: current approval status is "
+                            f"{current.status}."
+                        )
+                    else:
+                        action_result = approval_service.execute(
                             approval_id, bearer_token=get_access_token()
                         )
-                        if current is None:
-                            st.error("Approval no longer exists or is inaccessible.")
-                        elif current.status != "approved":
-                            st.warning(
-                                f"Execution is unavailable: current approval status is "
-                                f"{current.status}."
-                            )
-                        else:
-                            action_result = approval_service.execute(
-                                approval_id, bearer_token=get_access_token()
-                            )
-                            set_approval_action_result(
-                                approval_id,
-                                {
-                                    "action": "execute",
-                                    "status": action_result.status,
-                                    "execution_result": action_result.execution_result,
-                                    "execution_error": action_result.execution_error,
-                                    "reconciliation_notes": action_result.reconciliation_notes,
-                                    "executed_at": action_result.executed_at,
-                                },
-                            )
-                            st.rerun()
-                    except APIAuthenticationError:
-                        st.error("Session expired. Please log in again.")
-                        clear_session()
+                        set_approval_action_result(
+                            approval_id,
+                            {
+                                "action": "execute",
+                                "status": action_result.status,
+                                "execution_result": action_result.execution_result,
+                                "execution_error": action_result.execution_error,
+                                "reconciliation_notes": action_result.reconciliation_notes,
+                                "executed_at": action_result.executed_at,
+                            },
+                        )
                         st.rerun()
-                    except ApprovalServiceError as exc:
-                        st.error(f"Execution outcome could not be confirmed: {exc}")
+                except APIAuthenticationError:
+                    st.error("Session expired. Please log in again.")
+                    clear_session()
+                    st.rerun()
+                except ApprovalServiceError as exc:
+                    st.error(f"Execution outcome could not be confirmed: {exc}")
         elif action == "reject":
             st.info(f"Rejection action recorded: {status}.")
 
@@ -732,7 +731,7 @@ def main() -> None:
                     "role": auth_result.role,
                 }
             )
-            set_token_received_at(datetime.now(timezone.utc))
+            set_token_received_at(datetime.now(UTC))
             set_token_expires_at(auth_result.expires_at)
             st.rerun()
 
