@@ -90,3 +90,44 @@ async def test_google_connections_are_owner_scoped_and_disconnect_is_local_first
             assert stored is not None
             assert stored.status.value == "revoked"
             assert stored.encrypted_credentials == ""
+
+
+
+@pytest.mark.asyncio
+async def test_google_oauth_callback_logs_traceback_without_exception_message(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from app.main import create_app
+
+    settings = Settings(
+        database_path=str(tmp_path / "google-callback-routes.db"),
+        app_env="development",
+        google_oauth_client_id="test-client-id",
+        google_oauth_client_secret="test-client-secret",
+        google_oauth_redirect_uri="http://localhost:8000/api/v1/integrations/google/callback",
+        google_credential_encryption_key=Fernet.generate_key().decode(),
+    )
+    app = create_app(settings=settings)
+    app.state.oauth_service.handle_callback = AsyncMock(
+        side_effect=RuntimeError("sensitive provider response detail")
+    )
+
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app, raise_app_exceptions=False)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            with caplog.at_level("ERROR", logger="app.api.routes.google"):
+                response = await client.get(
+                    "/api/v1/integrations/google/callback",
+                    params={"code": "test-authorization-code", "state": "test-state"},
+                )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Google Workspace authorization could not be completed"
+    assert "Google OAuth callback failed (exception_type=RuntimeError)" in caplog.text
+    assert "Traceback" in caplog.text
+    assert "sensitive provider response detail" not in caplog.text
+    assert "test-authorization-code" not in caplog.text
+    assert "test-state" not in caplog.text
