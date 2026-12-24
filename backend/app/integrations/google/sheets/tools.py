@@ -190,7 +190,7 @@ class GetSpreadsheetMetadataTool(BaseTool):
             self._settings,
             self._token_manager,
             self._user_id,
-            required_scopes=("https://www.googleapis.com/auth/spreadsheets.readonly",),
+            required_scopes=("https://www.googleapis.com/auth/spreadsheets",),
         )
         try:
             response = await client.get(
@@ -327,7 +327,7 @@ class ReadSheetRangeTool(BaseTool):
             self._settings,
             self._token_manager,
             self._user_id,
-            required_scopes=("https://www.googleapis.com/auth/spreadsheets.readonly",),
+            required_scopes=("https://www.googleapis.com/auth/spreadsheets",),
         )
         try:
             response = await client.get(
@@ -453,7 +453,7 @@ class SearchSheetDataTool(BaseTool):
             self._settings,
             self._token_manager,
             self._user_id,
-            required_scopes=("https://www.googleapis.com/auth/spreadsheets.readonly",),
+            required_scopes=("https://www.googleapis.com/auth/spreadsheets",),
         )
         try:
             response = await client.get(
@@ -496,7 +496,7 @@ class SearchSheetDataTool(BaseTool):
                 self._settings,
                 self._token_manager,
                 self._user_id,
-                required_scopes=("https://www.googleapis.com/auth/spreadsheets.readonly",),
+                required_scopes=("https://www.googleapis.com/auth/spreadsheets",),
             )
             try:
                 range_response = await client2.get(
