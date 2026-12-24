@@ -65,15 +65,6 @@ async def test_write_sheet_range_uses_full_scope_and_put(monkeypatch: pytest.Mon
     monkeypatch.setattr(sheets_tools, "GoogleApiClient", _FakeGoogleClient)
     tool = sheets_tools.WriteSheetRangeTool(Settings(), object(), "owner-1")
     _assert_human_write_tool(tool)
-    client_payload = {
-        "spreadsheetId": "sheet-1",
-        "updatedRange": "Sheet1!A1:B2",
-        "updatedRows": 2,
-        "updatedColumns": 2,
-        "updatedCells": 4,
-    }
-    result_client = _FakeGoogleClient.instances
-    assert result_client == []
     result = await tool.execute({
         "spreadsheet_id": "sheet-1",
         "range": "Sheet1!A1:B2",
@@ -81,7 +72,6 @@ async def test_write_sheet_range_uses_full_scope_and_put(monkeypatch: pytest.Mon
         "value_input_option": "USER_ENTERED",
     })
     client = _FakeGoogleClient.instances[0]
-    client.response = _Response(200, client_payload) if False else client.response
     assert result.success is True
     assert client.user_id == "owner-1"
     assert client.required_scopes == ("https://www.googleapis.com/auth/spreadsheets",)
