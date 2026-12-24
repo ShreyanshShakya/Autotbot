@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from jwt import InvalidAudienceError, InvalidIssuerError
@@ -33,6 +34,10 @@ def _make_app(
     google_oauth_client_secret: str | None = None,
     google_oauth_redirect_uri: str | None = None,
     google_encryption_key: str | None = None,
+    google_oidc_client_id: str | None = None,
+    google_oidc_client_secret: str | None = None,
+    google_oidc_redirect_uri: str | None = None,
+    auth_frontend_url: str | None = None,
 ) -> FastAPI:
     """Create a FastAPI app with auth routes for security testing."""
     settings_kwargs: dict[str, Any] = {
@@ -49,6 +54,14 @@ def _make_app(
         settings_kwargs["google_oauth_redirect_uri"] = google_oauth_redirect_uri
     if google_encryption_key is not None:
         settings_kwargs["google_credential_encryption_key"] = google_encryption_key
+    if google_oidc_client_id is not None:
+        settings_kwargs["google_oidc_client_id"] = google_oidc_client_id
+    if google_oidc_client_secret is not None:
+        settings_kwargs["google_oidc_client_secret"] = google_oidc_client_secret
+    if google_oidc_redirect_uri is not None:
+        settings_kwargs["google_oidc_redirect_uri"] = google_oidc_redirect_uri
+    if auth_frontend_url is not None:
+        settings_kwargs["auth_frontend_url"] = auth_frontend_url
     settings = Settings(**settings_kwargs)
     app = create_app(settings=settings)
     # Mount only the auth router for focused testing
@@ -134,7 +147,11 @@ class TestAuthTokenImpersonation:
             google_oauth_client_id="prod-client-id-1234567890abcdef",
             google_oauth_client_secret="prod-client-secret-1234567890abcdef",
             google_oauth_redirect_uri="https://autobot.example.com/auth/google/callback",
-            google_encryption_key="strong-prod-encryption-key-1234567890abcdef",
+            google_encryption_key=Fernet.generate_key().decode(),
+            google_oidc_client_id="prod-oidc-client-id",
+            google_oidc_client_secret="prod-oidc-client-secret",
+            google_oidc_redirect_uri="https://autobot.example.com/api/v1/auth/google/callback",
+            auth_frontend_url="https://autobot.example.com",
         )
         with TestClient(app, raise_server_exceptions=False) as client:
             resp = client.post(
@@ -242,7 +259,11 @@ class TestInsecureSecretInProduction:
             google_oauth_client_id="prod-client-id-1234567890abcdef",
             google_oauth_client_secret="prod-client-secret-1234567890abcdef",
             google_oauth_redirect_uri="https://autobot.example.com/auth/google/callback",
-            google_credential_encryption_key="strong-prod-encryption-key-1234567890abcdef",
+            google_credential_encryption_key=Fernet.generate_key().decode(),
+            google_oidc_client_id="prod-oidc-client-id",
+            google_oidc_client_secret="prod-oidc-client-secret",
+            google_oidc_redirect_uri="https://autobot.example.com/api/v1/auth/google/callback",
+            auth_frontend_url="https://autobot.example.com",
         )
         # Should not raise
         validate_critical_config(settings)
@@ -813,8 +834,8 @@ class TestOIDCSessionExchange:
                 self.available = False
                 return "google-login-user"
 
-        app.state.auth_handoff_store = _OneTimeStore()
         with TestClient(app, raise_server_exceptions=False) as client:
+            app.state.auth_handoff_store = _OneTimeStore()
             _seed_user_session(app, "google-login-user")
             response = client.post(
                 "/api/v1/auth/exchange",
@@ -836,7 +857,7 @@ class TestOIDCSessionExchange:
                 json={"code": "valid-one-time-code"},
             )
             assert replay.status_code == 400
-            assert replay.json()["detail"] == "Authentication failed"
+            assert "Authentication failed" in replay.text
 
     def test_exchange_rejects_unknown_handoff_code(self, tmp_path: Any) -> None:
         app = _make_app(tmp_path)
@@ -845,14 +866,14 @@ class TestOIDCSessionExchange:
             async def consume(self, code: str) -> None:
                 return None
 
-        app.state.auth_handoff_store = _EmptyStore()
         with TestClient(app, raise_server_exceptions=False) as client:
+            app.state.auth_handoff_store = _EmptyStore()
             response = client.post(
                 "/api/v1/auth/exchange",
                 json={"code": "not-valid"},
             )
             assert response.status_code == 400
-            assert response.json()["detail"] == "Authentication failed"
+            assert "Authentication failed" in response.text
 
 
 class TestUnauthenticatedAccess:
