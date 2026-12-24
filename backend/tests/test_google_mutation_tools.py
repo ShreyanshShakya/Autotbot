@@ -68,7 +68,7 @@ async def test_write_sheet_range_uses_full_scope_and_put(monkeypatch: pytest.Mon
     result = await tool.execute({
         "spreadsheet_id": "sheet-1",
         "range": "Sheet1!A1:B2",
-        "values": [["Name", "Count"], ["Tea", 3]],
+        "values": [["Name", "Count"], ["Tea", "3"]],
         "value_input_option": "USER_ENTERED",
     })
     client = _FakeGoogleClient.instances[0]
