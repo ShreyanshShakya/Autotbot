@@ -156,7 +156,7 @@ class TestGoogleOAuthService:
         assert "https://www.googleapis.com/auth/gmail.readonly" in scopes
         assert "https://www.googleapis.com/auth/gmail.compose" in scopes
         assert "https://www.googleapis.com/auth/calendar.readonly" in scopes
-        assert "https://www.googleapis.com/auth/calendar.events" in scopes
+        assert "https://www.googleapis.com/auth/calendar.events.owned" in scopes
 
     @pytest.mark.asyncio
     async def test_exchange_code_success(self, tmp_path: Any) -> None:
@@ -320,7 +320,7 @@ class TestGoogleOAuthService:
                     "https://www.googleapis.com/auth/gmail.readonly "
                     "https://www.googleapis.com/auth/gmail.compose "
                     "https://www.googleapis.com/auth/calendar.readonly "
-                    "https://www.googleapis.com/auth/calendar.events"
+                    "https://www.googleapis.com/auth/calendar.events.owned"
                 ),
                 "expires_in": 3600,
             },
@@ -426,7 +426,7 @@ class TestGoogleOAuthService:
                     "https://www.googleapis.com/auth/gmail.readonly "
                     "https://www.googleapis.com/auth/gmail.compose "
                     "https://www.googleapis.com/auth/calendar.readonly "
-                    "https://www.googleapis.com/auth/calendar.events "
+                    "https://www.googleapis.com/auth/calendar.events.owned "
                     "https://www.googleapis.com/auth/drive.metadata.readonly"
                 ),
                 "expires_in": 3600,
