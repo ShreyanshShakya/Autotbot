@@ -19,7 +19,7 @@ from app.integrations.google.exceptions import (
 )
 from app.integrations.google.models import GoogleConnection, GoogleConnectionStatus
 from app.integrations.google.repository import GoogleConnectionRepository
-from app.integrations.google.token_manager import TokenManager, TokenManagerError
+from app.integrations.google.token_manager import TokenManager, _scope_is_granted, TokenManagerError
 
 
 def _make_settings(
@@ -282,3 +282,11 @@ class TestTokenManager:
 
 
 __all__ = []
+
+
+def test_full_sheets_scope_satisfies_readonly_but_not_vice_versa() -> None:
+    full_scope = "https://www.googleapis.com/auth/spreadsheets"
+    readonly_scope = "https://www.googleapis.com/auth/spreadsheets.readonly"
+    assert _scope_is_granted(readonly_scope, {full_scope})
+    assert _scope_is_granted(full_scope, {full_scope})
+    assert not _scope_is_granted(full_scope, {readonly_scope})
