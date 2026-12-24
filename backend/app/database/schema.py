@@ -11,7 +11,7 @@ from app.database.exceptions import DatabaseError, DatabaseInitializationError
 from app.database.serialization import serialize_timestamp, utc_now
 from app.database.transaction import transaction
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 _CREATE_MIGRATIONS_TABLE = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -71,6 +71,26 @@ _CREATE_GOOGLE_CONNECTIONS_ACCOUNT_INDEX = """\
 CREATE UNIQUE INDEX IF NOT EXISTS idx_google_connections_account
 ON google_connections (google_account_id)
 WHERE status != 'revoked'
+"""
+
+
+_CREATE_GOOGLE_OAUTH_STATES_TABLE = """\\
+CREATE TABLE IF NOT EXISTS google_oauth_states (
+    state_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    code_verifier TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    CHECK (length(trim(state_hash)) = 64),
+    CHECK (length(trim(user_id)) > 0),
+    CHECK (length(trim(code_verifier)) > 0),
+    CHECK (expires_at > created_at)
+)
+"""
+
+_CREATE_GOOGLE_OAUTH_STATES_EXPIRY_INDEX = """\\
+CREATE INDEX IF NOT EXISTS idx_google_oauth_states_expires_at
+ON google_oauth_states (expires_at)
 """
 
 _IDEMPOTENCY_STATUS_COLUMN = (
@@ -451,6 +471,14 @@ MIGRATIONS: tuple[Migration, ...] = (
             _CREATE_USER_SESSIONS_TABLE,
             _CREATE_USER_SESSIONS_USER_INDEX,
             _CREATE_USER_SESSIONS_EXPIRES_INDEX,
+        ),
+    ),
+    Migration(
+        version=12,
+        name="add persistent Google OAuth state and PKCE storage",
+        statements=(
+            _CREATE_GOOGLE_OAUTH_STATES_TABLE,
+            _CREATE_GOOGLE_OAUTH_STATES_EXPIRY_INDEX,
         ),
     ),
 )
