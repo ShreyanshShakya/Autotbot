@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import secrets
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 from app.database.connection import Database
 from app.database.serialization import serialize_timestamp, utc_now
+from app.integrations.google.credentials import GoogleCredentialManager
 
 _STATE_TTL_SECONDS = 600
 
@@ -19,8 +21,9 @@ class GoogleOAuthStateRepository:
     verifier is short-lived and is deleted atomically when the state is used.
     """
 
-    def __init__(self, database: Database) -> None:
+    def __init__(self, database: Database, credential_manager: GoogleCredentialManager) -> None:
         self._database = database
+        self._credential_manager = credential_manager
 
     async def issue(self, user_id: str) -> tuple[str, str, str]:
         """Create and persist a state token, verifier, and S256 challenge."""
@@ -29,9 +32,10 @@ class GoogleOAuthStateRepository:
 
         state = secrets.token_urlsafe(32)
         verifier = secrets.token_urlsafe(64)
-        challenge = __import__("base64").urlsafe_b64encode(
+        challenge = base64.urlsafe_b64encode(
             hashlib.sha256(verifier.encode("ascii")).digest()
         ).rstrip(b"=").decode("ascii")
+        encrypted_verifier = self._credential_manager.encrypt({"code_verifier": verifier})
         state_hash = hashlib.sha256(state.encode("ascii")).hexdigest()
         now = utc_now()
         expires_at = now + timedelta(seconds=_STATE_TTL_SECONDS)
@@ -51,7 +55,7 @@ class GoogleOAuthStateRepository:
                 (
                     state_hash,
                     user_id,
-                    verifier,
+                    encrypted_verifier,
                     serialize_timestamp(now),
                     serialize_timestamp(expires_at),
                 ),
@@ -81,4 +85,8 @@ class GoogleOAuthStateRepository:
             )
         if row is None:
             return None
-        return str(row["user_id"]), str(row["code_verifier"])
+        payload = self._credential_manager.decrypt(str(row["code_verifier"]))
+        verifier = payload.get("code_verifier")
+        if not isinstance(verifier, str) or not verifier:
+            return None
+        return str(row["user_id"]), verifier
