@@ -39,10 +39,14 @@ class GoogleWorkspaceService:
             payload: Any = response.json()
             url = payload.get("authorization_url") if isinstance(payload, dict) else None
             if not isinstance(url, str) or not url.startswith("https://accounts.google.com/"):
-                raise GoogleWorkspaceServiceError("Backend returned an invalid Google authorization URL")
+                raise GoogleWorkspaceServiceError(
+                    "Backend returned an invalid Google authorization URL"
+                )
             return url
         except APIClientError as exc:
-            raise GoogleWorkspaceServiceError("Could not start Google Workspace authorization") from exc
+            raise GoogleWorkspaceServiceError(
+                "Could not start Google Workspace authorization"
+            ) from exc
 
     def list_connections(self, bearer_token: str) -> list[GoogleConnectionView]:
         """List Google accounts connected to the current Autobot user."""
@@ -51,7 +55,9 @@ class GoogleWorkspaceService:
             payload: Any = response.json()
             raw = payload.get("connections", []) if isinstance(payload, dict) else None
             if not isinstance(raw, list):
-                raise GoogleWorkspaceServiceError("Backend returned an invalid connections response")
+                raise GoogleWorkspaceServiceError(
+                    "Backend returned an invalid connections response"
+                )
             return [
                 GoogleConnectionView(
                     connection_id=str(item["connection_id"]),
@@ -67,7 +73,9 @@ class GoogleWorkspaceService:
                 and item.get("status")
             ]
         except APIClientError as exc:
-            raise GoogleWorkspaceServiceError("Could not load Google Workspace connections") from exc
+            raise GoogleWorkspaceServiceError(
+                "Could not load Google Workspace connections"
+            ) from exc
 
     def disconnect(self, connection_id: str, bearer_token: str) -> None:
         """Disconnect one Google account owned by the authenticated user."""
