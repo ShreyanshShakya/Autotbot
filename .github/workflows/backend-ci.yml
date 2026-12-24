@@ -8,6 +8,7 @@ on:
   pull_request:
     branches:
       - master
+      - feat/phase-1-auth-foundation
 
 permissions:
   contents: read
@@ -33,6 +34,21 @@ jobs:
         run: >-
           ruff check
           backend/app/api/routes/auth.py
+          backend/app/api/routes/google.py
+          backend/app/integrations/google/client.py
+          backend/app/integrations/google/oauth.py
+          backend/app/integrations/google/state_repository.py
+          backend/app/integrations/google/token_manager.py
+          backend/app/integrations/google/gmail/tools.py
+          backend/app/integrations/google/calendar/tools.py
+          backend/app/integrations/google/sheets/tools.py
+          backend/app/database/schema.py
+          backend/tests/test_google_state_repository.py
+          backend/tests/test_google_routes.py
+          frontend/services/api_client.py
+          frontend/services/google_service.py
+          frontend/streamlit_app.py
+          frontend/tests/test_google_service.py
           backend/app/auth/dependency.py
           backend/app/auth/handoff.py
           backend/app/auth/models.py
