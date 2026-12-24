@@ -445,7 +445,7 @@ the local connection revoked before attempting best-effort revocation at Google.
 The request-scoped agent registry exposes these Google tools for the authenticated
 Autobot user:
 
-- **Gmail:** `search_emails`, `get_email`, `create_email_draft`.
+- **Gmail:** `search_emails`, `get_email`, `get_email_thread`, `create_email_draft`.
 - **Calendar:** `list_calendar_events`, `get_calendar_event`,
   `create_calendar_event`, `update_calendar_event`, `delete_calendar_event`.
 - **Sheets:** `list_spreadsheets`, `get_spreadsheet_metadata`,
