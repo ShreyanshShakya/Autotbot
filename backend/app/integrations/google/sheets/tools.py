@@ -539,6 +539,102 @@ class SearchSheetDataTool(BaseTool):
         )
 
 
+
+class WriteSheetRangeTool(BaseTool):
+    """Write cell values to a spreadsheet after explicit human approval."""
+
+    def __init__(self, settings: Any, token_manager: TokenManager, user_id: str) -> None:
+        self._settings = settings
+        self._token_manager = token_manager
+        self._user_id = user_id
+
+    @property
+    def name(self) -> str:
+        return "write_sheet_range"
+
+    @property
+    def description(self) -> str:
+        return "Write values to a Google Sheets range (requires human approval)"
+
+    @property
+    def permission(self) -> ToolPermission:
+        return ToolPermission.WRITE
+
+    @property
+    def approval(self) -> ToolApproval:
+        return ToolApproval.HUMAN
+
+    def get_schema(self) -> ToolSchema:
+        return ToolSchema(
+            name=self.name,
+            description=self.description,
+            arguments={
+                "spreadsheet_id": ToolArgumentSchema(type="string", description="Spreadsheet ID", required=True),
+                "range": ToolArgumentSchema(type="string", description="Target A1 notation range", required=True),
+                "values": ToolArgumentSchema(type="array", description="Two-dimensional array of cell values", required=True),
+                "value_input_option": ToolArgumentSchema(
+                    type="string",
+                    description="RAW stores values literally; USER_ENTERED parses formulas and dates",
+                    required=False,
+                    default="USER_ENTERED",
+                    enum=["RAW", "USER_ENTERED"],
+                ),
+            },
+            permission=self.permission,
+            approval=self.approval,
+        )
+
+    async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+        """Update values; the approval coordinator is the only intended caller."""
+        spreadsheet_id = arguments.get("spreadsheet_id")
+        range_name = arguments.get("range")
+        values = arguments.get("values")
+        option = arguments.get("value_input_option", "USER_ENTERED")
+        if not isinstance(spreadsheet_id, str) or not spreadsheet_id.strip():
+            return ToolResult(success=False, error="spreadsheet_id is required", confirmed_no_side_effect=True)
+        if not isinstance(range_name, str) or not range_name.strip():
+            return ToolResult(success=False, error="range is required", confirmed_no_side_effect=True)
+        if not isinstance(values, list) or not values or any(not isinstance(row, list) for row in values):
+            return ToolResult(success=False, error="values must be a non-empty two-dimensional array", confirmed_no_side_effect=True)
+        if option not in ("RAW", "USER_ENTERED"):
+            return ToolResult(success=False, error="value_input_option must be RAW or USER_ENTERED", confirmed_no_side_effect=True)
+
+        from urllib.parse import quote
+
+        client = GoogleApiClient(
+            self._settings, self._token_manager, self._user_id,
+            required_scopes=("https://www.googleapis.com/auth/spreadsheets",),
+        )
+        try:
+            response = await client.put(
+                f"/sheets/v4/spreadsheets/{quote(spreadsheet_id, safe='')}/values/{quote(range_name, safe="!:
+    "ListSpreadsheetsTool",
+    "GetSpreadsheetMetadataTool",
+    "ReadSheetRangeTool",
+    "SearchSheetDataTool",
+    "WriteSheetRangeTool",
+]
+")}",
+                params={"valueInputOption": option},
+                json={"majorDimension": "ROWS", "values": values},
+            )
+        finally:
+            await client.close()
+        if response.status_code != 200:
+            return ToolResult(success=False, error=f"Google Sheets API error: {response.status_code}")
+        data = response.json()
+        return ToolResult(
+            success=True,
+            data={
+                "spreadsheet_id": data.get("spreadsheetId", spreadsheet_id),
+                "updated_range": data.get("updatedRange", range_name),
+                "updated_rows": data.get("updatedRows", 0),
+                "updated_columns": data.get("updatedColumns", 0),
+                "updated_cells": data.get("updatedCells", 0),
+            },
+        )
+
+
 __all__ = [
     "ListSpreadsheetsTool",
     "GetSpreadsheetMetadataTool",
