@@ -313,9 +313,11 @@ then best-effort calls Google's token revocation endpoint.
 | Gmail | Search and retrieve messages | Create draft | Human approval for draft |
 | Google Calendar | List and retrieve events | Create event | Human approval for event |
 
-Gmail message sending is intentionally unsupported. No `gmail.send` scope is
-requested. Draft creation and Calendar event creation execute only after the
-existing approval workflow explicitly approves the operation.
+Autobot does not expose a Gmail send operation. Google's `gmail.compose` scope
+also permits sending at the API level; Google does not provide a draft-only
+scope, so Autobot uses the narrower compose scope only for `users.drafts.create`.
+Draft creation and Calendar event creation execute only after the existing
+approval workflow explicitly approves the operation.
 
 ### OAuth scope enforcement
 
@@ -327,7 +329,7 @@ The configured default grants:
 - `gmail.readonly` for message search and retrieval
 - `gmail.compose` for draft creation
 - `calendar.readonly` for event reads
-- `calendar.events` for event creation
+- `calendar.events.owned` for event creation on calendars the user owns
 
 ### Integration architecture
 
