@@ -263,6 +263,8 @@ def validate_critical_config(settings: Settings) -> None:
                 "GOOGLE_OAUTH_REDIRECT_URI must be set in production to enable "
                 "Google Workspace integrations."
             )
+        if not settings.google_oauth_redirect_uri.strip().startswith("https://"):
+            raise ValueError("GOOGLE_OAUTH_REDIRECT_URI must use HTTPS in production.")
         if not settings.google_encryption_key_configured:
             raise ValueError(
                 "GOOGLE_CREDENTIAL_ENCRYPTION_KEY must be set in production to "
