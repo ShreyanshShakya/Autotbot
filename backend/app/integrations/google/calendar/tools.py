@@ -113,6 +113,7 @@ class ListCalendarEventsTool(BaseTool):
             self._settings,
             self._token_manager,
             self._user_id,
+            required_scopes=("https://www.googleapis.com/auth/calendar.readonly",),
         )
         try:
             response = await client.get(
@@ -240,6 +241,7 @@ class GetCalendarEventTool(BaseTool):
             self._settings,
             self._token_manager,
             self._user_id,
+            required_scopes=("https://www.googleapis.com/auth/calendar.readonly",),
         )
         try:
             response = await client.get(
@@ -422,6 +424,7 @@ class CreateCalendarEventTool(BaseTool):
             self._settings,
             self._token_manager,
             self._user_id,
+            required_scopes=("https://www.googleapis.com/auth/calendar.events",),
         )
         try:
             response = await client.post(
