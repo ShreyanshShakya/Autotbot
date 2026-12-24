@@ -1,4 +1,5 @@
 name: Autobot Backend and Workspace CI
+# CI for authentication, Workspace OAuth, and approved operations.
 
 on:
   push:
