@@ -8,7 +8,7 @@ callback, which is invoked by Google after the user authorizes access.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.auth.dependency import get_current_user
 from app.auth.models import User
@@ -75,7 +75,7 @@ async def authorize_google(
 async def create_google_authorization_url(
     request: Request,
     current_user: User = Depends(get_current_user),  # noqa: B008
-) -> dict[str, str]:
+) -> JSONResponse:
     """Return a short-lived Google authorization URL for the authenticated user."""
     oauth_service = getattr(request.app.state, "oauth_service", None)
     if oauth_service is None:
@@ -90,7 +90,14 @@ async def create_google_authorization_url(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Google Workspace authorization is unavailable",
         ) from exc
-    return {"authorization_url": url}
+    return JSONResponse(
+        {"authorization_url": url},
+        headers={
+            "Cache-Control": "no-store",
+            "Pragma": "no-cache",
+            "Referrer-Policy": "no-referrer",
+        },
+    )
 
 
 @router.get(
