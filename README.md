@@ -120,7 +120,7 @@ Tool Execution
 |------|------|------------|----------|-------|
 | List calendar events | `list_calendar_events` | READ | NONE | `calendar.readonly` |
 | Get calendar event | `get_calendar_event` | READ | NONE | `calendar.readonly` |
-| Create calendar event | `create_calendar_event` | WRITE | HUMAN | `calendar.events` |
+| Create calendar event | `create_calendar_event` | WRITE | HUMAN | `calendar.events.owned` |
 
 **Calendar event creation requires human approval.** Events are not created automatically without explicit approval.
 
