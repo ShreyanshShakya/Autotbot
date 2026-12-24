@@ -84,7 +84,8 @@ CREATE TABLE IF NOT EXISTS google_oauth_states (
     CHECK (length(trim(state_hash)) = 64),
     CHECK (length(trim(user_id)) > 0),
     CHECK (length(trim(code_verifier)) > 0),
-    CHECK (expires_at > created_at)
+    CHECK (expires_at > created_at),
+    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
 )
 """
 
