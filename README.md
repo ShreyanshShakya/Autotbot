@@ -112,7 +112,7 @@ Tool Execution
 | Get email | `get_email` | READ | NONE | `gmail.readonly` |
 | Create email draft | `create_email_draft` | WRITE | HUMAN | `gmail.compose` |
 
-**Gmail sending is not supported.** The `gmail.send` scope is not requested. Draft creation creates a draft in the user's Gmail account; it does not send email.
+**Autobot does not expose a Gmail send operation.** Google’s `gmail.compose` scope also permits sending at the API level; Google does not provide a draft-only scope. Autobot currently uses this scope only for `users.drafts.create`.
 
 ### Google Calendar
 
@@ -429,7 +429,7 @@ The application requests the following scopes (comma-separated in `GOOGLE_OAUTH_
 | Gmail read | `https://www.googleapis.com/auth/gmail.readonly` |
 | Gmail draft creation | `https://www.googleapis.com/auth/gmail.compose` |
 | Calendar read | `https://www.googleapis.com/auth/calendar.readonly` |
-| Calendar event creation | `https://www.googleapis.com/auth/calendar.events` |
+| Calendar event creation | `https://www.googleapis.com/auth/calendar.events.owned` |
 
 **No Gmail send scope is requested.** Gmail draft creation does not send email. Calendar event creation requires human approval before execution.
 
