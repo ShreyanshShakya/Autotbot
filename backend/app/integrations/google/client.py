@@ -31,10 +31,12 @@ class GoogleApiClient:
         *,
         base_url: str = "https://www.googleapis.com",
         timeout: float | None = None,
+        required_scopes: tuple[str, ...] = (),
     ) -> None:
         self._settings = settings
         self._token_manager = token_manager
         self._user_id = user_id
+        self._required_scopes = required_scopes
         self._base_url = base_url.rstrip("/")
         self._client = httpx.AsyncClient(
             timeout=timeout or settings.google_api_timeout_seconds,
@@ -42,7 +44,9 @@ class GoogleApiClient:
 
     async def _get_headers(self) -> dict[str, str]:
         """Resolve valid credentials and build authorization headers."""
-        credentials = await self._token_manager.get_valid_credentials(self._user_id)
+        credentials = await self._token_manager.get_valid_credentials(
+            self._user_id, required_scopes=self._required_scopes
+        )
         access_token = credentials.get("access_token")
         if not access_token:
             raise TokenError(
