@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import hashlib
-from urllib.parse import parse_qs, urlparse
-from unittest.mock import AsyncMock, patch
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
+from urllib.parse import parse_qs, urlparse
 
+import httpx
 import pytest
 from cryptography.fernet import Fernet
 
 from app.core.config import Settings
 from app.database import Database
-from app.database.serialization import serialize_timestamp, utc_now
 from app.integrations.google.credentials import GoogleCredentialManager
+from app.integrations.google.exceptions import GoogleOAuthStateError
 from app.integrations.google.oauth import GoogleOAuthService
 from app.integrations.google.repository import GoogleConnectionRepository
 from app.integrations.google.state_repository import GoogleOAuthStateRepository
@@ -143,7 +144,7 @@ async def test_oauth_service_uses_persistent_state_and_pkce(tmp_path: Path) -> N
 
     assert connection.user_id == "user-123"
     assert post.await_args.kwargs["data"]["code_verifier"]
-    with pytest.raises(Exception, match="invalid|used"):
+    with pytest.raises(GoogleOAuthStateError, match="invalid|expired|already used"):
         await service.handle_callback("authorization-code", state)
     await service.close()
     await database.close()
