@@ -7,11 +7,16 @@ callback, which is invoked by Google after the user authorizes access.
 
 from __future__ import annotations
 
+import logging
+import traceback
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.auth.dependency import get_current_user
 from app.auth.models import User
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/integrations/google", tags=["google"])
 
@@ -140,6 +145,14 @@ async def oauth_callback(
     try:
         connection = await oauth_service.handle_callback(code, state)
     except Exception as exc:  # noqa: BLE001
+        # Log only exception type and traceback frames. Do not log callback
+        # query parameters, authorization codes, state values, tokens, or
+        # exception messages that may contain provider response details.
+        logger.error(
+            "Google OAuth callback failed (exception_type=%s)\\n%s",
+            type(exc).__name__,
+            "".join(traceback.format_tb(exc.__traceback__)),
+        )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Google Workspace authorization could not be completed",
