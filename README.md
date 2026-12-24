@@ -210,7 +210,7 @@ Autobot/
 │   │   │   ├── __init__.py
 │   │   │   ├── connection.py       # SQLite connection management
 │   │   │   ├── exceptions.py
-│   │   │   ├── schema.py           # Versioned schema (v1-v8, M2 idempotency)
+│   │   │   ├── schema.py           # Versioned schema (v1-v12, auth + Workspace OAuth)
 │   │   │   ├── serialization.py
 │   │   │   └── transaction.py
 │   │   │
@@ -224,6 +224,7 @@ Autobot/
 │   │   │   │   ├── models.py       # GoogleConnection model (M2)
 │   │   │   │   ├── oauth.py        # OAuth 2.0 flow (M2)
 │   │   │   │   ├── repository.py   # GoogleConnectionRepository (M2)
+│   │   │   │   ├── state_repository.py # Persistent OAuth state + encrypted PKCE verifier
 │   │   │   │   ├── token_manager.py # Token refresh lifecycle (M2)
 │   │   │   │   ├── calendar/
 │   │   │   │   │   ├── __init__.py
