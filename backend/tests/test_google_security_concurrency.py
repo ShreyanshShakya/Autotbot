@@ -535,6 +535,30 @@ class TestExpiredRevokedInsufficientCredentials:
             await token_manager.get_valid_credentials(connection.user_id)
 
     @pytest.mark.asyncio
+    async def test_token_manager_enforces_operation_scopes(
+        self,
+        token_manager: TokenManager,
+        repo: GoogleConnectionRepository,
+        credential_manager: GoogleCredentialManager,
+    ) -> None:
+        connection = GoogleConnection(
+            user_id="scope-owner",
+            google_account_id="scope-google-account",
+            google_email="scope@example.com",
+            encrypted_credentials=credential_manager.encrypt(
+                {"access_token": "access-token", "refresh_token": "refresh-token"}
+            ),
+            granted_scopes="https://www.googleapis.com/auth/gmail.readonly",
+        )
+        await repo.create(connection)
+
+        with pytest.raises(TokenManagerError, match="missing required OAuth scopes"):
+            await token_manager.get_valid_credentials(
+                connection.user_id,
+                required_scopes=("https://www.googleapis.com/auth/calendar.events",),
+            )
+
+    @pytest.mark.asyncio
     async def test_insufficient_scopes_raises(
         self,
         settings: Settings,
