@@ -70,6 +70,8 @@ async def test_oauth_state_is_bound_to_user_and_single_use(tmp_path: Path) -> No
         google_credential_encryption_key=Fernet.generate_key().decode(),
     )
     repository = GoogleOAuthStateRepository(database, GoogleCredentialManager(settings))
+    await _create_user(database, "owner-a")
+    await _create_user(database, "owner-b")
 
     state_a, verifier_a, _ = await repository.issue("owner-a")
     state_b, verifier_b, _ = await repository.issue("owner-b")
