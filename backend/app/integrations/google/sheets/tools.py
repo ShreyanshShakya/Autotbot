@@ -26,7 +26,7 @@ class ListSpreadsheetsTool(BaseTool):
     """List spreadsheets accessible through the connected Google account.
 
     Uses the Google Drive API to list spreadsheets the user has access to.
-    Requires the https://www.googleapis.com/auth/drive.readonly scope.
+    Requires the https://www.googleapis.com/auth/drive.metadata.readonly scope.
     """
 
     def __init__(
@@ -83,7 +83,7 @@ class ListSpreadsheetsTool(BaseTool):
             self._settings,
             self._token_manager,
             self._user_id,
-            required_scopes=("https://www.googleapis.com/auth/drive.readonly",),
+            required_scopes=("https://www.googleapis.com/auth/drive.metadata.readonly",),
         )
         try:
             response = await client.get(
