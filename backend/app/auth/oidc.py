@@ -567,7 +567,7 @@ class GoogleOIDCService:
         client_id = self._settings.google_oidc_client_id
 
         # Reject malformed claim types
-        if not isinstance(audience_claim, (str, list)):
+        if not isinstance(audience_claim, str | list):
             raise GoogleOAuthTokenError("ID token audience claim is malformed")
         if azp_claim is not None and not isinstance(azp_claim, str):
             raise GoogleOAuthTokenError("ID token azp claim is malformed")
