@@ -274,25 +274,32 @@ def _render_google_workspace_panel(client: APIClient) -> None:
         st.info("Sign in to manage Google Workspace connections.")
         return
 
-    if st.button("Connect Google Workspace", key="connect_google_workspace"):
+    try:
+        connections = service.list_connections(token)
+    except GoogleWorkspaceServiceError as exc:
+        st.error(str(exc))
+        return
+
+    active_connections = [item for item in connections if item.status != "revoked"]
+    if active_connections:
+        st.session_state.pop("google_authorization_url", None)
+        st.info(
+            "One active Google Workspace account is supported at a time. "
+            "Disconnect it before connecting a different account."
+        )
+    elif st.button("Connect Google Workspace", key="connect_google_workspace"):
         try:
             st.session_state["google_authorization_url"] = service.create_authorization_url(token)
         except GoogleWorkspaceServiceError as exc:
             st.error(str(exc))
 
     authorization_url = st.session_state.get("google_authorization_url")
-    if authorization_url:
+    if authorization_url and not active_connections:
         st.link_button(
             "Continue to Google consent",
             authorization_url,
             help="The authorization request uses one-time state and PKCE protection.",
         )
-
-    try:
-        connections = service.list_connections(token)
-    except GoogleWorkspaceServiceError as exc:
-        st.error(str(exc))
-        return
 
     if not connections:
         st.caption("No Google Workspace account is connected.")
@@ -319,6 +326,7 @@ def _render_google_workspace_panel(client: APIClient) -> None:
                         st.rerun()
                     except GoogleWorkspaceServiceError as exc:
                         st.error(str(exc))
+
 
 
 def _render_chat_interface(chat_service: ChatService) -> None:
