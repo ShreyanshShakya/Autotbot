@@ -507,9 +507,16 @@ class UpdateCalendarEventTool(BaseTool):
             if field in arguments and arguments[field] is not None:
                 body[field] = arguments[field]
         time_zone = arguments.get("time_zone", "UTC")
-        if "start_time" in arguments:
+        has_start = "start_time" in arguments
+        has_end = "end_time" in arguments
+        if has_start != has_end:
+            return ToolResult(
+                success=False,
+                error="start_time and end_time must be supplied together",
+                confirmed_no_side_effect=True,
+            )
+        if has_start and has_end:
             body["start"] = {"dateTime": arguments["start_time"], "timeZone": time_zone}
-        if "end_time" in arguments:
             body["end"] = {"dateTime": arguments["end_time"], "timeZone": time_zone}
         if not body:
             return ToolResult(success=False, error="At least one event field must be supplied", confirmed_no_side_effect=True)
