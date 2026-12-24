@@ -1,0 +1,89 @@
+"""Tests for persistent, single-use Google OAuth state and PKCE storage."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+import pytest
+from cryptography.fernet import Fernet
+
+from app.core.config import Settings
+from app.database import Database
+from app.database.serialization import serialize_timestamp, utc_now
+from app.integrations.google.credentials import GoogleCredentialManager
+from app.integrations.google.state_repository import GoogleOAuthStateRepository
+
+
+@pytest.mark.asyncio
+async def test_oauth_state_is_hashed_and_pkce_verifier_is_encrypted(tmp_path: Path) -> None:
+    database = Database(str(tmp_path / "oauth-state.db"))
+    await database.initialize()
+    settings = Settings(
+        database_path=str(tmp_path / "oauth-state.db"),
+        google_credential_encryption_key=Fernet.generate_key().decode(),
+    )
+    manager = GoogleCredentialManager(settings)
+    repository = GoogleOAuthStateRepository(database, manager)
+
+    state, verifier, challenge = await repository.issue("user-123")
+
+    async with database.connection() as connection:
+        cursor = await connection.execute(
+            "SELECT state_hash, code_verifier FROM google_oauth_states"
+        )
+        row = await cursor.fetchone()
+
+    assert row["state_hash"] == hashlib.sha256(state.encode("ascii")).hexdigest()
+    assert state not in row["state_hash"]
+    assert verifier not in row["code_verifier"]
+    assert challenge
+
+    consumed = await repository.consume(state)
+    assert consumed == ("user-123", verifier)
+    assert await repository.consume(state) is None
+    await database.close()
+
+
+@pytest.mark.asyncio
+async def test_oauth_state_is_bound_to_user_and_single_use(tmp_path: Path) -> None:
+    database = Database(str(tmp_path / "oauth-state-binding.db"))
+    await database.initialize()
+    settings = Settings(
+        database_path=str(tmp_path / "oauth-state-binding.db"),
+        google_credential_encryption_key=Fernet.generate_key().decode(),
+    )
+    repository = GoogleOAuthStateRepository(database, GoogleCredentialManager(settings))
+
+    state_a, verifier_a, _ = await repository.issue("owner-a")
+    state_b, verifier_b, _ = await repository.issue("owner-b")
+
+    assert await repository.consume(state_a) == ("owner-a", verifier_a)
+    assert await repository.consume(state_b) == ("owner-b", verifier_b)
+    assert await repository.consume("unknown-state") is None
+    await database.close()
+
+
+@pytest.mark.asyncio
+async def test_expired_oauth_state_is_rejected_and_deleted(tmp_path: Path) -> None:
+    database = Database(str(tmp_path / "oauth-state-expiry.db"))
+    await database.initialize()
+    settings = Settings(
+        database_path=str(tmp_path / "oauth-state-expiry.db"),
+        google_credential_encryption_key=Fernet.generate_key().decode(),
+    )
+    repository = GoogleOAuthStateRepository(database, GoogleCredentialManager(settings))
+    state, _, _ = await repository.issue("owner-a")
+
+    async with database.transaction(immediate=True) as connection:
+        await connection.execute(
+            "UPDATE google_oauth_states SET created_at = ?, expires_at = ?",
+            ("2000-01-01T00:00:00+00:00", "2000-01-01T00:10:00+00:00"),
+        )
+
+    assert await repository.consume(state) is None
+    async with database.connection() as connection:
+        cursor = await connection.execute("SELECT COUNT(*) FROM google_oauth_states")
+        row = await cursor.fetchone()
+    assert row[0] == 0
+    await database.close()
