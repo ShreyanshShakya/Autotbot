@@ -42,6 +42,14 @@ GOOGLE_USERINFO_ENDPOINT = "https://openidconnect.googleapis.com/v1/userinfo"
 
 # State token TTL: 10 minutes
 _STATE_TTL_SECONDS = 600
+_SCOPE_ALIASES = {
+    "email": "https://www.googleapis.com/auth/userinfo.email",
+}
+
+
+def _normalize_scope(scope: str) -> str:
+    """Normalize equivalent Google OAuth scope spellings for comparison."""
+    return _SCOPE_ALIASES.get(scope, scope)
 
 
 class OAuthStateStore:
