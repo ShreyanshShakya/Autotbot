@@ -112,7 +112,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             try:
                 credential_manager = GoogleCredentialManager(settings)
                 connection_repository = GoogleConnectionRepository(database)
-                oauth_state_repository = GoogleOAuthStateRepository(database)
+                oauth_state_repository = GoogleOAuthStateRepository(database, credential_manager)
                 oauth_service = GoogleOAuthService(
                     settings, credential_manager, connection_repository,
                     state_repository=oauth_state_repository,
