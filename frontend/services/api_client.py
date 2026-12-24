@@ -279,6 +279,28 @@ class APIClient:
             raise self._normalize_error(response.status_code, response.text)
         return response
 
+    def delete(
+        self,
+        path: str,
+        *,
+        bearer_token: str | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        """Perform an authenticated DELETE request."""
+        token = bearer_token if bearer_token is not None else self._bearer_token
+        headers = self._headers(extra_headers)
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        try:
+            response = self._client.delete(self._build_url(path), headers=headers)
+        except httpx.ConnectError as exc:
+            raise APIConnectionError(f"Cannot reach backend at {self._base_url}") from exc
+        except httpx.TimeoutException as exc:
+            raise APITimeoutError(f"Request to {path} timed out") from exc
+        if response.is_error:
+            raise self._normalize_error(response.status_code, response.text)
+        return response
+
     def health(self) -> httpx.Response:
         """Check backend health.
 
