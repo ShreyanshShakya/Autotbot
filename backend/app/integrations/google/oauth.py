@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import secrets
 import time
+from urllib.parse import urlencode
 from typing import Any, cast
 
 import httpx
@@ -32,6 +33,7 @@ from app.integrations.google.exceptions import (
 )
 from app.integrations.google.models import GoogleConnection, GoogleConnectionStatus
 from app.integrations.google.repository import GoogleConnectionRepository
+from app.integrations.google.state_repository import GoogleOAuthStateRepository
 
 GOOGLE_AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
@@ -100,11 +102,13 @@ class GoogleOAuthService:
         credential_manager: GoogleCredentialManager,
         connection_repository: GoogleConnectionRepository | None = None,
         state_store: OAuthStateStore | None = None,
+        state_repository: GoogleOAuthStateRepository | None = None,
     ) -> None:
         self._settings = settings
         self._credential_manager = credential_manager
         self._connection_repository = connection_repository
         self._state_store = state_store or OAuthStateStore()
+        self._state_repository = state_repository
         self._http_client = httpx.AsyncClient(timeout=settings.google_api_timeout_seconds)
 
     @property
@@ -155,12 +159,28 @@ class GoogleOAuthService:
             "state": state,
         }
 
-        query_parts = []
-        for key, value in params.items():
-            query_parts.append(f"{key}={value}")
-        query = "&".join(query_parts)
+        return f"{GOOGLE_AUTHORIZATION_ENDPOINT}?{urlencode(params)}"
 
-        return f"{GOOGLE_AUTHORIZATION_ENDPOINT}?{query}"
+    async def build_authorization_url_persistent(self, user_id: str) -> str:
+        """Build an authorization URL backed by persistent state and PKCE."""
+        if not self.is_configured:
+            raise GoogleOAuthError("Google OAuth is not configured")
+        if self._state_repository is None:
+            raise GoogleOAuthError("Persistent OAuth state storage is not initialized")
+        state, _verifier, challenge = await self._state_repository.issue(user_id)
+        params = {
+            "client_id": self._settings.google_oauth_client_id,
+            "redirect_uri": self._settings.google_oauth_redirect_uri,
+            "scope": " ".join(self.scopes),
+            "response_type": "code",
+            "access_type": "offline",
+            "prompt": "consent",
+            "include_granted_scopes": "true",
+            "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }
+        return f"{GOOGLE_AUTHORIZATION_ENDPOINT}?{urlencode(params)}"
 
     async def handle_callback(
         self,
@@ -188,13 +208,20 @@ class GoogleOAuthService:
             GoogleScopeError: If required scopes are not granted.
         """
         # Validate state (CSRF protection) - fail closed
-        user_id = self._state_store.validate_and_consume(state)
+        if self._state_repository is not None:
+            consumed = await self._state_repository.consume(state)
+            if consumed is None:
+                raise GoogleOAuthStateError("OAuth state is invalid, expired, or already used")
+            user_id, code_verifier = consumed
+        else:
+            user_id = self._state_store.validate_and_consume(state)
+            code_verifier = None
 
         if self._connection_repository is None:
             raise GoogleOAuthError("Connection repository is not initialized")
 
         # Exchange authorization code for tokens
-        token_data = await self._exchange_code(code, redirect_uri)
+        token_data = await self._exchange_code(code, redirect_uri, code_verifier)
 
         # Get Google account identity
         access_token = token_data["access_token"]
@@ -266,6 +293,7 @@ class GoogleOAuthService:
         self,
         code: str,
         redirect_uri: str | None = None,
+        code_verifier: str | None = None,
     ) -> dict[str, Any]:
         """Exchange an authorization code for access and refresh tokens."""
         data = {
@@ -275,6 +303,8 @@ class GoogleOAuthService:
             "redirect_uri": redirect_uri or self._settings.google_oauth_redirect_uri,
             "grant_type": "authorization_code",
         }
+        if code_verifier is not None:
+            data["code_verifier"] = code_verifier
 
         try:
             response = await self._http_client.post(
