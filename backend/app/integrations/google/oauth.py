@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import secrets
 import time
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from urllib.parse import urlencode
 
@@ -252,20 +253,29 @@ class GoogleOAuthService:
             "scope": " ".join(sorted(granted_scope_set)),
         }
 
-        encrypted = self._credential_manager.encrypt(credentials_payload)
-
         # Calculate token expiry
         expires_in = token_data.get("expires_in")
         token_expiry = None
         if expires_in is not None:
-            from datetime import UTC, datetime, timedelta
-
             token_expiry = datetime.now(UTC) + timedelta(seconds=int(expires_in))
 
         # Check if connection already exists for this Google account
         existing = await self._connection_repository.get_by_google_account(
             google_account_id, user_id=user_id
         )
+        refresh_token = token_data.get("refresh_token")
+        if existing is not None and not refresh_token and existing.encrypted_credentials:
+            previous_credentials = self._credential_manager.decrypt(
+                existing.encrypted_credentials
+            )
+            refresh_token = previous_credentials.get("refresh_token")
+        if not isinstance(refresh_token, str) or not refresh_token:
+            raise GoogleOAuthTokenError(
+                "Google did not provide a refresh token; reconnect with offline consent enabled"
+            )
+        credentials_payload["refresh_token"] = refresh_token
+        encrypted = self._credential_manager.encrypt(credentials_payload)
+
         if existing is None:
             user_connections = await self._connection_repository.list_by_user(user_id)
             if any(item.status != GoogleConnectionStatus.REVOKED for item in user_connections):
@@ -340,7 +350,6 @@ class GoogleOAuthService:
         if "access_token" not in token_data:
             raise GoogleOAuthTokenError(
                 "Token exchange response missing access_token",
-                {"response": token_data},
             )
 
         return cast(dict[str, Any], token_data)
