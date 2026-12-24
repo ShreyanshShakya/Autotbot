@@ -66,7 +66,7 @@ class GoogleOAuthStateRepository:
         """Atomically consume a valid state and return its user and verifier."""
         if not isinstance(state, str) or not state:
             return None
-        state_hash = hashlib.sha256(state.encode("ascii", errors="ignore")).hexdigest()
+        state_hash = hashlib.sha256(state.encode("utf-8")).hexdigest()
         now_text = serialize_timestamp(utc_now())
 
         async with self._database.transaction(immediate=True) as connection:
