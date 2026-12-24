@@ -102,6 +102,7 @@ class SearchEmailsTool(BaseTool):
             self._settings,
             self._token_manager,
             self._user_id,
+            required_scopes=("https://www.googleapis.com/auth/gmail.readonly",),
         )
         try:
             response = await client.get(
@@ -205,6 +206,7 @@ class GetEmailTool(BaseTool):
             self._settings,
             self._token_manager,
             self._user_id,
+            required_scopes=("https://www.googleapis.com/auth/gmail.readonly",),
         )
         try:
             response = await client.get(
@@ -408,6 +410,7 @@ class CreateEmailDraftTool(BaseTool):
             self._settings,
             self._token_manager,
             self._user_id,
+            required_scopes=("https://www.googleapis.com/auth/gmail.compose",),
         )
         try:
             response = await client.post(
