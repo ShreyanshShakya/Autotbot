@@ -67,6 +67,11 @@ class ListSpreadsheetsTool(BaseTool):
                     required=False,
                     default=10,
                 ),
+                "page_token": ToolArgumentSchema(
+                    type="string",
+                    description="Page token returned by the previous list request",
+                    required=False,
+                ),
             },
             permission=self.permission,
             approval=self.approval,
@@ -91,8 +96,9 @@ class ListSpreadsheetsTool(BaseTool):
                 params={
                     "q": "mimeType='application/vnd.google-apps.spreadsheet' and trashed=false",
                     "fields": "files(id,name,modifiedTime,webViewLink),nextPageToken",
-                    "pageSize": min(max_results, 100),
+                    "pageSize": min(max(max_results, 1), 100),
                     "orderBy": "modifiedTime desc",
+                    **({"pageToken": arguments["page_token"]} if arguments.get("page_token") else {}),
                 },
             )
         finally:
@@ -118,7 +124,7 @@ class ListSpreadsheetsTool(BaseTool):
 
         return ToolResult(
             success=True,
-            data={"spreadsheets": spreadsheets, "count": len(spreadsheets)},
+            data={"spreadsheets": spreadsheets, "count": len(spreadsheets), "next_page_token": data.get("nextPageToken")},
         )
 
 
@@ -190,7 +196,7 @@ class GetSpreadsheetMetadataTool(BaseTool):
             response = await client.get(
                 f"/sheets/v4/spreadsheets/{spreadsheet_id}",
                 params={
-                    "fields": "spreadsheetId,properties.title,sheets.properties,sheets.data",
+                    "fields": "spreadsheetId,properties.title,sheets.properties",
                 },
             )
         finally:
