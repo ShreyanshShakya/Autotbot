@@ -244,7 +244,11 @@ class GoogleOAuthService:
             missing = required_scopes - granted_scope_set
             raise GoogleScopeError(
                 f"Required OAuth scopes not granted: {', '.join(sorted(missing))}",
-                {"missing_scopes": sorted(missing)},
+                {
+                    "missing_scopes": sorted(missing),
+                    "granted_scopes": sorted(granted_scope_set),
+                    "required_scopes": sorted(required_scopes),
+                },
             )
 
         # Encrypt and persist credentials
