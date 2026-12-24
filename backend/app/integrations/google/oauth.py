@@ -266,6 +266,13 @@ class GoogleOAuthService:
         existing = await self._connection_repository.get_by_google_account(
             google_account_id, user_id=user_id
         )
+        if existing is None:
+            user_connections = await self._connection_repository.list_by_user(user_id)
+            if any(item.status != GoogleConnectionStatus.REVOKED for item in user_connections):
+                raise GoogleOAuthError(
+                    "Only one active Google Workspace account is supported per Autobot user. "
+                    "Disconnect the existing account before connecting another."
+                )
 
         if existing is not None:
             # Update existing connection
