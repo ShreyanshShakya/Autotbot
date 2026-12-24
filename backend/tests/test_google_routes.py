@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from cryptography.fernet import Fernet
-from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 
 from app.auth.dependency import get_current_user
 from app.auth.models import User
@@ -13,7 +13,7 @@ from app.core.config import Settings
 from app.integrations.google.models import GoogleConnection
 
 
-def test_google_connections_are_owner_scoped_and_disconnect_is_local_first(
+async def test_google_connections_are_owner_scoped_and_disconnect_is_local_first(
     tmp_path: Path,
 ) -> None:
     from app.main import create_app
@@ -33,9 +33,11 @@ def test_google_connections_are_owner_scoped_and_disconnect_is_local_first(
         role="user",
     )
 
-    with TestClient(app, raise_server_exceptions=False) as client:
-        manager = app.state.credential_manager
-        repository = app.state.connection_repository
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app, raise_app_exceptions=False)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            manager = app.state.credential_manager
+            repository = app.state.connection_repository
         own = GoogleConnection(
             user_id="owner-a",
             google_account_id="google-a",
@@ -54,28 +56,26 @@ def test_google_connections_are_owner_scoped_and_disconnect_is_local_first(
             ),
             granted_scopes="https://www.googleapis.com/auth/gmail.readonly",
         )
-        import asyncio
+            await repository.create(own)
+            await repository.create(other)
 
-        asyncio.run(repository.create(own))
-        asyncio.run(repository.create(other))
+            response = await client.get("/api/v1/integrations/google/connections")
+            assert response.status_code == 200
+            payload = response.json()["connections"]
+            assert [item["google_email"] for item in payload] == ["a@example.com"]
 
-        response = client.get("/api/v1/integrations/google/connections")
-        assert response.status_code == 200
-        payload = response.json()["connections"]
-        assert [item["google_email"] for item in payload] == ["a@example.com"]
+            forbidden = await client.delete(
+                f"/api/v1/integrations/google/connections/{other.id}"
+            )
+            assert forbidden.status_code == 404
 
-        forbidden = client.delete(
-            f"/api/v1/integrations/google/connections/{other.id}"
-        )
-        assert forbidden.status_code == 404
+            disconnected = await client.delete(
+                f"/api/v1/integrations/google/connections/{own.id}"
+            )
+            assert disconnected.status_code == 200
+            assert disconnected.json() == {"status": "disconnected"}
 
-        disconnected = client.delete(
-            f"/api/v1/integrations/google/connections/{own.id}"
-        )
-        assert disconnected.status_code == 200
-        assert disconnected.json() == {"status": "disconnected"}
-
-        stored = asyncio.run(repository.get_by_id(own.id, user_id="owner-a"))
-        assert stored is not None
-        assert stored.status.value == "revoked"
-        assert stored.encrypted_credentials == ""
+            stored = await repository.get_by_id(own.id, user_id="owner-a")
+            assert stored is not None
+            assert stored.status.value == "revoked"
+            assert stored.encrypted_credentials == ""
