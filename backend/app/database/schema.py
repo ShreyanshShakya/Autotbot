@@ -74,7 +74,7 @@ WHERE status != 'revoked'
 """
 
 
-_CREATE_GOOGLE_OAUTH_STATES_TABLE = """\\
+_CREATE_GOOGLE_OAUTH_STATES_TABLE = """
 CREATE TABLE IF NOT EXISTS google_oauth_states (
     state_hash TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS google_oauth_states (
 )
 """
 
-_CREATE_GOOGLE_OAUTH_STATES_EXPIRY_INDEX = """\\
+_CREATE_GOOGLE_OAUTH_STATES_EXPIRY_INDEX = """
 CREATE INDEX IF NOT EXISTS idx_google_oauth_states_expires_at
 ON google_oauth_states (expires_at)
 """
