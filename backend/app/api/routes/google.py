@@ -12,7 +12,6 @@ from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.auth.dependency import get_current_user
 from app.auth.models import User
-from app.core.config import Settings, get_settings
 
 router = APIRouter(prefix="/integrations/google", tags=["google"])
 
@@ -40,7 +39,6 @@ router = APIRouter(prefix="/integrations/google", tags=["google"])
 async def authorize_google(
     request: Request,
     current_user: User = Depends(get_current_user),  # noqa: B008
-    settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> RedirectResponse:
     """Initiate the Google OAuth 2.0 authorization-code flow.
 
