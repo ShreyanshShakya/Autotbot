@@ -150,7 +150,7 @@ class TestGoogleOAuthService:
 
         scopes = service.scopes
         assert "https://www.googleapis.com/auth/spreadsheets.readonly" in scopes
-        assert "https://www.googleapis.com/auth/drive.readonly" in scopes
+        assert "https://www.googleapis.com/auth/drive.metadata.readonly" in scopes
         assert "https://www.googleapis.com/auth/gmail.readonly" in scopes
         assert "https://www.googleapis.com/auth/gmail.compose" in scopes
         assert "https://www.googleapis.com/auth/calendar.readonly" in scopes
@@ -314,7 +314,7 @@ class TestGoogleOAuthService:
                 "refresh_token": "1//04e...",
                 "scope": (
                     "https://www.googleapis.com/auth/spreadsheets.readonly "
-                    "https://www.googleapis.com/auth/drive.readonly "
+                    "https://www.googleapis.com/auth/drive.metadata.readonly "
                     "https://www.googleapis.com/auth/gmail.readonly "
                     "https://www.googleapis.com/auth/gmail.compose "
                     "https://www.googleapis.com/auth/calendar.readonly "
@@ -425,7 +425,7 @@ class TestGoogleOAuthService:
                     "https://www.googleapis.com/auth/gmail.compose "
                     "https://www.googleapis.com/auth/calendar.readonly "
                     "https://www.googleapis.com/auth/calendar.events "
-                    "https://www.googleapis.com/auth/drive.readonly"
+                    "https://www.googleapis.com/auth/drive.metadata.readonly"
                 ),
                 "expires_in": 3600,
             },
