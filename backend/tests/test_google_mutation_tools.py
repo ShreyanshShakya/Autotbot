@@ -65,6 +65,9 @@ async def test_write_sheet_range_uses_full_scope_and_put(monkeypatch: pytest.Mon
     monkeypatch.setattr(sheets_tools, "GoogleApiClient", _FakeGoogleClient)
     tool = sheets_tools.WriteSheetRangeTool(Settings(), object(), "owner-1")
     _assert_human_write_tool(tool)
+    function_schema = tool.to_llm_function()["function"]["parameters"]["properties"]["values"]
+    assert function_schema["items"]["type"] == "array"
+    assert function_schema["items"]["items"]["type"] == "string"
     result = await tool.execute({
         "spreadsheet_id": "sheet-1",
         "range": "Sheet1!A1:B2",
