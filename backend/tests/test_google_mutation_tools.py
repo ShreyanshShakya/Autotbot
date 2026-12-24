@@ -121,6 +121,18 @@ async def test_update_calendar_event_rejects_empty_update_before_api_call(
 
 
 @pytest.mark.asyncio
+async def test_update_calendar_event_rejects_unpaired_time_before_api_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(calendar_tools, "GoogleApiClient", _FakeGoogleClient)
+    tool = calendar_tools.UpdateCalendarEventTool(Settings(), object(), "owner-2")
+    result = await tool.execute({"event_id": "event-1", "start_time": "2026-12-25T10:00:00Z"})
+    assert result.success is False
+    assert result.confirmed_no_side_effect is True
+    assert _FakeGoogleClient.instances == []
+
+
+@pytest.mark.asyncio
 async def test_delete_calendar_event_accepts_google_204(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(calendar_tools, "GoogleApiClient", _FakeGoogleClient)
 
