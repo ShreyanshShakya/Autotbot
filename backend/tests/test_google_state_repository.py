@@ -18,6 +18,15 @@ from app.integrations.google.exceptions import GoogleOAuthStateError
 from app.integrations.google.oauth import GoogleOAuthService
 from app.integrations.google.repository import GoogleConnectionRepository
 from app.integrations.google.state_repository import GoogleOAuthStateRepository
+from app.repositories.user_repository import UserRepository
+
+
+async def _create_user(database: Database, user_id: str) -> None:
+    await UserRepository(database).create_user(
+        google_sub=f"google-sub-{user_id}",
+        email=f"{user_id}@example.com",
+        user_id=user_id,
+    )
 
 
 @pytest.mark.asyncio
@@ -30,6 +39,7 @@ async def test_oauth_state_is_hashed_and_pkce_verifier_is_encrypted(tmp_path: Pa
     )
     manager = GoogleCredentialManager(settings)
     repository = GoogleOAuthStateRepository(database, manager)
+    await _create_user(database, "user-123")
 
     state, verifier, challenge = await repository.issue("user-123")
 
@@ -78,6 +88,7 @@ async def test_expired_oauth_state_is_rejected_and_deleted(tmp_path: Path) -> No
         google_credential_encryption_key=Fernet.generate_key().decode(),
     )
     repository = GoogleOAuthStateRepository(database, GoogleCredentialManager(settings))
+    await _create_user(database, "owner-a")
     state, _, _ = await repository.issue("owner-a")
 
     async with database.transaction(immediate=True) as connection:
@@ -109,6 +120,7 @@ async def test_oauth_service_uses_persistent_state_and_pkce(tmp_path: Path) -> N
     manager = GoogleCredentialManager(settings)
     state_repository = GoogleOAuthStateRepository(database, manager)
     connection_repository = GoogleConnectionRepository(database)
+    await _create_user(database, "user-123")
     service = GoogleOAuthService(
         settings,
         manager,
