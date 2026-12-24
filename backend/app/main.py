@@ -66,6 +66,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     tools = registry.list_tools()
     print(f"Tool registry initialized with {len(tools)} tools: {tools}")
 
+    oauth_service: GoogleOAuthService | None = None
+    token_manager: TokenManager | None = None
+
     database = Database(
         settings.database_path,
         busy_timeout_ms=settings.database_busy_timeout_ms,
@@ -152,6 +155,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         yield
     finally:
+        if oauth_service is not None:
+            await oauth_service.close()
+        if token_manager is not None:
+            await token_manager.close()
         await database.close()
         print(f"Shutting down {settings.app_name}")
 
