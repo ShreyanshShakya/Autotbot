@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 from email.message import EmailMessage
+from email.policy import SMTP
 from typing import Any
 
 from app.integrations.google.client import GoogleApiClient
@@ -498,7 +499,7 @@ class CreateEmailDraftTool(BaseTool):
 
         # Use the standard library MIME builder so headers are encoded safely.
         # In particular, reject CR/LF header injection before any API request.
-        message = EmailMessage()
+        message = EmailMessage(policy=SMTP)
         try:
             message["To"] = to
             if cc:
