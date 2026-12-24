@@ -3,8 +3,7 @@
 The frontend communicates with the FastAPI backend through HTTP services.
 The backend remains authoritative for authentication, conversation history,
 approval ownership, lifecycle transitions, and execution outcomes. Google
-Workspace OAuth backend routes exist, but browser-facing connection UX is
-not yet implemented in this frontend.
+Google Workspace connections are managed through authenticated backend endpoints.
 """
 
 from __future__ import annotations
@@ -23,6 +22,7 @@ from services.api_client import (
 from services.approval_service import ApprovalService, ApprovalServiceError
 from services.auth_service import AuthService, LoginError, TokenVerificationError
 from services.chat_service import ChatService, ChatServiceError
+from services.google_service import GoogleWorkspaceService, GoogleWorkspaceServiceError
 from state import (
     append_message,
     clear_chat_submission,
@@ -242,6 +242,11 @@ def _render_authenticated_shell(client: APIClient) -> None:
 
     st.divider()
 
+    # Google Workspace connection management
+    _render_google_workspace_panel(client)
+
+    st.divider()
+
     # Chat interface
     _render_chat_interface(chat_service)
 
@@ -255,6 +260,66 @@ def _render_authenticated_shell(client: APIClient) -> None:
         "Frontend communicates exclusively through the backend REST API. "
         "No direct database access. No secrets stored in this module."
     )
+
+
+def _render_google_workspace_panel(client: APIClient) -> None:
+    """Render owner-scoped Google Workspace connection management."""
+    st.subheader("Google Workspace")
+    st.caption(
+        "Connect Gmail, Calendar, and Sheets. Read operations run directly; "
+        "email drafts and calendar event creation require explicit approval."
+    )
+    service = GoogleWorkspaceService(client)
+    token = get_access_token()
+    if not token:
+        st.info("Sign in to manage Google Workspace connections.")
+        return
+
+    if st.button("Connect Google Workspace", key="connect_google_workspace"):
+        try:
+            st.session_state["google_authorization_url"] = service.create_authorization_url(token)
+        except GoogleWorkspaceServiceError as exc:
+            st.error(str(exc))
+
+    authorization_url = st.session_state.get("google_authorization_url")
+    if authorization_url:
+        st.link_button(
+            "Continue to Google consent",
+            authorization_url,
+            help="The authorization request uses one-time state and PKCE protection.",
+        )
+
+    try:
+        connections = service.list_connections(token)
+    except GoogleWorkspaceServiceError as exc:
+        st.error(str(exc))
+        return
+
+    if not connections:
+        st.caption("No Google Workspace account is connected.")
+        return
+
+    for connection in connections:
+        with st.container(border=True):
+            left, right = st.columns([4, 1])
+            with left:
+                st.write(connection.google_email)
+                st.caption(f"Status: {connection.status}")
+                st.caption(f"Granted scopes: {connection.granted_scopes or 'Unavailable'}")
+                if connection.token_expiry:
+                    st.caption(f"Access token expiry: {connection.token_expiry}")
+            with right:
+                if connection.status != "revoked" and st.button(
+                    "Disconnect",
+                    key=f"disconnect_google_{connection.connection_id}",
+                ):
+                    try:
+                        service.disconnect(connection.connection_id, token)
+                        st.session_state.pop("google_authorization_url", None)
+                        st.success("Google account disconnected.")
+                        st.rerun()
+                    except GoogleWorkspaceServiceError as exc:
+                        st.error(str(exc))
 
 
 def _render_chat_interface(chat_service: ChatService) -> None:
