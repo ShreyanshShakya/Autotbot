@@ -22,6 +22,46 @@ from app.tools.base import (
 )
 
 
+
+def _decode_base64url(value: str) -> str:
+    """Decode Gmail's unpadded base64url body representation."""
+    try:
+        padded = value + ("=" * (-len(value) % 4))
+        return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8", errors="replace")
+    except (ValueError, UnicodeError):
+        return ""
+
+
+def _extract_message_content(payload: dict[str, Any]) -> tuple[str, str, list[dict[str, Any]]]:
+    """Recursively extract text bodies and attachment metadata from MIME parts."""
+    text_parts: list[str] = []
+    html_parts: list[str] = []
+    attachments: list[dict[str, Any]] = []
+
+    def visit(part: dict[str, Any]) -> None:
+        mime_type = str(part.get("mimeType", ""))
+        filename = str(part.get("filename", "") or "")
+        body = part.get("body") or {}
+        if filename:
+            attachments.append({
+                "filename": filename,
+                "mime_type": mime_type or None,
+                "size": body.get("size"),
+                "attachment_id": body.get("attachmentId"),
+            })
+        encoded = body.get("data")
+        if encoded and mime_type in ("text/plain", "text/html"):
+            decoded = _decode_base64url(str(encoded))
+            if decoded:
+                (text_parts if mime_type == "text/plain" else html_parts).append(decoded)
+        for child in part.get("parts") or []:
+            if isinstance(child, dict):
+                visit(child)
+
+    visit(payload)
+    return "\\n".join(text_parts), "\\n".join(html_parts), attachments
+
+
 class SearchEmailsTool(BaseTool):
     """Search Gmail messages using Gmail's search query syntax.
 
@@ -240,40 +280,7 @@ class GetEmailTool(BaseTool):
             value = h.get("value", "")
             header_map[name] = value
 
-        # Extract body
-        body_text = ""
-        body_html = ""
-        parts = payload.get("parts", [])
-        if not parts:
-            # Single-part message
-            body_data = payload.get("body", {}).get("data", "")
-            if body_data:
-                import base64
-
-                try:
-                    body_text = base64.urlsafe_b64decode(body_data).decode(
-                        "utf-8", errors="replace"
-                    )
-                except Exception:
-                    body_text = ""
-        else:
-            # Multipart message - find text/plain and text/html parts
-            for part in parts:
-                mime_type = part.get("mimeType", "")
-                part_body = part.get("body", {})
-                part_data = part_body.get("data", "")
-                if not part_data:
-                    continue
-                import base64
-
-                try:
-                    decoded = base64.urlsafe_b64decode(part_data).decode("utf-8", errors="replace")
-                except Exception:
-                    continue
-                if mime_type == "text/plain":
-                    body_text = decoded
-                elif mime_type == "text/html":
-                    body_html = decoded
+        body_text, body_html, attachments = _extract_message_content(payload)
 
         return ToolResult(
             success=True,
@@ -287,6 +294,7 @@ class GetEmailTool(BaseTool):
                 "date": header_map.get("date"),
                 "body_text": body_text,
                 "body_html": body_html,
+                "attachments": attachments,
                 "snippet": data.get("snippet"),
                 "labels": data.get("labelIds", []),
             },
