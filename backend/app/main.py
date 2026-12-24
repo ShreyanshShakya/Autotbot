@@ -122,7 +122,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 )
                 token_manager = TokenManager(settings, credential_manager, connection_repository)
             except CredentialEncryptionKeyError:
-                pass  # Skip Google services if encryption key is invalid
+                if settings.app_env == "production":
+                    raise
+                # Keep local development bootable when Google is not configured.
 
         app.state.credential_manager = credential_manager
         app.state.connection_repository = connection_repository
