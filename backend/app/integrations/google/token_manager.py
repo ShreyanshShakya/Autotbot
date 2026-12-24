@@ -297,7 +297,12 @@ class TokenManager:
 
         # Encrypt and persist atomically
         encrypted = self._credential_manager.encrypt(new_credentials)
-        granted_scopes = new_credentials.get("scope", connection.granted_scopes)
+        scope_value = new_credentials.get("scope", "")
+        granted_scopes = (
+            ",".join(sorted(scope.strip() for scope in scope_value.split() if scope.strip()))
+            if isinstance(scope_value, str) and scope_value
+            else connection.granted_scopes
+        )
 
         await self._connection_repository.update_credentials(
             connection_id=connection.id,
