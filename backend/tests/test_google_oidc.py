@@ -269,7 +269,7 @@ class TestGoogleOIDCServiceAuthorizationUrl:
 
         assert "https://accounts.google.com/o/oauth2/v2/auth?" in url
         assert "response_type=code" in url
-        assert "scope=openid email" in url
+        assert "scope=openid+email" in url
         assert "client_id=test-client-id" in url
         assert "redirect_uri=http://localhost:8000/auth/google/callback" in url
         assert "state=" in url
@@ -747,7 +747,7 @@ class TestEndpointAuthRoutes:
         assert response.status_code == 302
         assert "accounts.google.com" in response.headers["location"]
         assert "response_type=code" in response.headers["location"]
-        assert "scope=openid%20email" in response.headers["location"]
+        assert "scope=openid+email" in response.headers["location"]
         cookie_name = get_binding_cookie_name(
             client.cookies.get(list(client.cookies.keys())[0]) if client.cookies else ""
         )
