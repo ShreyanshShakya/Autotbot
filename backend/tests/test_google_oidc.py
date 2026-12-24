@@ -17,6 +17,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -768,7 +769,8 @@ class TestEndpointAuthRoutes:
             google_oauth_client_secret="prod-client-secret-1234567890abcdef",
             google_oauth_redirect_uri="https://example.com/auth/google/callback",
             auth_secret_key="strong-prod-secret-key-that-is-at-least-32-chars",
-            google_credential_encryption_key="strong-prod-encryption-key-1234567890abcdef",
+            google_credential_encryption_key=Fernet.generate_key().decode(),
+            auth_frontend_url="https://example.com",
         )
         app = create_app(settings=settings)
         with TestClient(app, raise_server_exceptions=False) as test_client:
