@@ -82,7 +82,7 @@ async def test_write_sheet_range_uses_full_scope_and_put(monkeypatch: pytest.Mon
     assert method == "PUT"
     assert path == "/sheets/v4/spreadsheets/sheet-1/values/Sheet1!A1:B2"
     assert kwargs["params"] == {"valueInputOption": "USER_ENTERED"}
-    assert kwargs["json"]["values"] == [["Name", "Count"], ["Tea", 3]]
+    assert kwargs["json"]["values"] == [["Name", "Count"], ["Tea", "3"]]
 
 
 @pytest.mark.asyncio
