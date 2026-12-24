@@ -585,7 +585,7 @@ class TestExpiredRevokedInsufficientCredentials:
                 new=AsyncMock(
                     return_value=httpx.Response(
                         200,
-                        json={"id": "google-account-123", "email": "user@example.com"},
+                        json={"sub": "google-account-123", "email": "user@example.com", "email_verified": True},
                     )
                 ),
             ),
