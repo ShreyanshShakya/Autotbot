@@ -67,6 +67,7 @@ class TokenManager:
         self,
         user_id: str,
         google_account_id: str | None = None,
+        required_scopes: tuple[str, ...] = (),
     ) -> dict[str, Any]:
         """Retrieve valid (non-expired) credentials for a user.
 
@@ -95,6 +96,13 @@ class TokenManager:
             raise GoogleConnectionRevokedError(
                 f"Google connection for user '{user_id}' has been revoked",
                 connection_id=connection.id,
+            )
+
+        missing_scopes = set(required_scopes) - connection.scope_set()
+        if missing_scopes:
+            raise TokenManagerError(
+                "Google connection is missing required OAuth scopes",
+                {"connection_id": connection.id, "missing_scopes": sorted(missing_scopes)},
             )
 
         credentials = self._credential_manager.decrypt(connection.encrypted_credentials)
