@@ -271,7 +271,8 @@ class GoogleOAuthService:
             refresh_token = previous_credentials.get("refresh_token")
         if not isinstance(refresh_token, str) or not refresh_token:
             raise GoogleOAuthTokenError(
-                "Google did not provide a refresh token; reconnect with offline consent enabled"
+                "Google did not provide a refresh token; reconnect with offline "
+                "consent enabled"
             )
         credentials_payload["refresh_token"] = refresh_token
         encrypted = self._credential_manager.encrypt(credentials_payload)
