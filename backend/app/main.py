@@ -25,6 +25,7 @@ from app.integrations.google.credentials import (
 )
 from app.integrations.google.oauth import GoogleOAuthService
 from app.integrations.google.repository import GoogleConnectionRepository
+from app.integrations.google.state_repository import GoogleOAuthStateRepository
 from app.integrations.google.token_manager import TokenManager
 from app.repositories.approval_repository import ApprovalRepository
 from app.repositories.audit_repository import AuditRepository
@@ -102,6 +103,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # Initialize Google Workspace integration services
         credential_manager = None
         connection_repository = None
+        oauth_state_repository = None
         oauth_service = None
         token_manager = None
 
@@ -110,8 +112,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             try:
                 credential_manager = GoogleCredentialManager(settings)
                 connection_repository = GoogleConnectionRepository(database)
+                oauth_state_repository = GoogleOAuthStateRepository(database)
                 oauth_service = GoogleOAuthService(
-                    settings, credential_manager, connection_repository
+                    settings, credential_manager, connection_repository,
+                    state_repository=oauth_state_repository,
                 )
                 token_manager = TokenManager(settings, credential_manager, connection_repository)
             except CredentialEncryptionKeyError:
@@ -119,6 +123,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         app.state.credential_manager = credential_manager
         app.state.connection_repository = connection_repository
+        app.state.oauth_state_repository = oauth_state_repository
         app.state.oauth_service = oauth_service
         app.state.token_manager = token_manager
 
