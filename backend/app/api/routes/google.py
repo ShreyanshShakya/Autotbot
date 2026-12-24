@@ -54,8 +54,18 @@ async def authorize_google(
             detail="Google OAuth service is not initialized",
         )
 
-    auth_url = oauth_service.build_authorization_url(current_user.user_id)
-    return RedirectResponse(url=auth_url)
+    try:
+        auth_url = await oauth_service.build_authorization_url_persistent(current_user.user_id)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google Workspace authorization is unavailable",
+        ) from exc
+    response = RedirectResponse(url=auth_url)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 @router.get(
@@ -102,15 +112,91 @@ async def oauth_callback(
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
+            detail="Google Workspace authorization could not be completed",
         ) from exc
 
     return {
         "status": "connected",
-        "user_id": connection.user_id,
-        "google_account_id": connection.google_account_id,
         "google_email": connection.google_email,
     }
+
+
+@router.get(
+    "/connections",
+    summary="List connected Google accounts",
+)
+async def list_google_connections(
+    request: Request,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+) -> dict[str, list[dict[str, str | None]]]:
+    """Return non-sensitive connection metadata for the authenticated user."""
+    repository = getattr(request.app.state, "connection_repository", None)
+    if repository is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google Workspace integration is unavailable",
+        )
+    connections = await repository.list_by_user(current_user.user_id)
+    return {
+        "connections": [
+            {
+                "connection_id": item.id,
+                "google_email": item.google_email,
+                "status": item.status.value,
+                "granted_scopes": item.granted_scopes,
+                "token_expiry": item.token_expiry.isoformat() if item.token_expiry else None,
+            }
+            for item in connections
+        ]
+    }
+
+
+@router.delete(
+    "/connections/{connection_id}",
+    status_code=status.HTTP_200_OK,
+    summary="Disconnect a Google account",
+)
+async def disconnect_google(
+    connection_id: str,
+    request: Request,
+    current_user: User = Depends(get_current_user),  # noqa: B008
+) -> dict[str, str]:
+    """Revoke local access first, then best-effort revoke the Google token."""
+    repository = getattr(request.app.state, "connection_repository", None)
+    manager = getattr(request.app.state, "credential_manager", None)
+    if repository is None or manager is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google Workspace integration is unavailable",
+        )
+    connection = await repository.get_by_id(connection_id, user_id=current_user.user_id)
+    if connection is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Connection not found")
+
+    access_token = None
+    if connection.status.value != "revoked" and connection.encrypted_credentials:
+        try:
+            credentials = manager.decrypt(connection.encrypted_credentials)
+            access_token = credentials.get("refresh_token") or credentials.get("access_token")
+        except Exception:
+            access_token = None
+
+    await repository.mark_revoked(connection_id, current_user.user_id)
+
+    if access_token:
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                await client.post(
+                    "https://oauth2.googleapis.com/revoke",
+                    data={"token": access_token},
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+        except httpx.HTTPError:
+            pass
+
+    return {"status": "disconnected"}
 
 
 __all__ = ["router"]
