@@ -344,6 +344,62 @@ class TestGoogleOAuthService:
             assert connection.status == GoogleConnectionStatus.CONNECTED
 
     @pytest.mark.asyncio
+    async def test_handle_callback_accepts_omitted_scope_as_requested_scopes(
+        self, tmp_path: Any
+    ) -> None:
+        """Google may omit scope when the granted set matches the request."""
+        from cryptography.fernet import Fernet
+
+        from app.database import Database
+        from app.integrations.google.credentials import GoogleCredentialManager
+
+        settings = Settings(
+            database_path=str(tmp_path / "oauth-scope-omitted.db"),
+            app_env="development",
+            google_oauth_client_id="test-client-id-1234567890abcdef",
+            google_oauth_client_secret="test-client-secret-1234567890abcdef",
+            google_oauth_redirect_uri="http://localhost:8000/callback",
+            google_credential_encryption_key=Fernet.generate_key().decode(),
+        )
+        manager = GoogleCredentialManager(settings)
+        database = Database(str(tmp_path / "oauth-scope-omitted.db"))
+        await database.initialize()
+        repository = GoogleConnectionRepository(database)
+        service = GoogleOAuthService(settings, manager, repository)
+        state = service._state_store.generate_state("user-0000000000000001")
+        token_response = httpx.Response(
+            200,
+            json={
+                "access_token": "access-token",
+                "refresh_token": "refresh-token",
+                "expires_in": 3600,
+                "token_type": "Bearer",
+            },
+        )
+        with (
+            patch.object(service._http_client, "post", new=AsyncMock(return_value=token_response)),
+            patch.object(
+                service._http_client,
+                "get",
+                new=AsyncMock(
+                    return_value=httpx.Response(
+                        200,
+                        json={
+                            "sub": "google-account-omitted-scope",
+                            "email": "user@example.com",
+                            "email_verified": True,
+                        },
+                    )
+                ),
+            ),
+        ):
+            connection = await service.handle_callback("auth-code", state)
+        assert connection.status == GoogleConnectionStatus.CONNECTED
+        assert set(connection.granted_scopes.split(",")) == set(service.scopes)
+        await service.close()
+        await database.close()
+
+    @pytest.mark.asyncio
     async def test_handle_callback_scope_empty(self, tmp_path: Any) -> None:
         """Empty scope response fails closed."""
         from cryptography.fernet import Fernet
