@@ -79,7 +79,7 @@ class Settings(BaseSettings):
     google_oauth_scopes: str = Field(
         default=(
             "https://www.googleapis.com/auth/spreadsheets.readonly,"
-            "https://www.googleapis.com/auth/drive.readonly,"
+            "https://www.googleapis.com/auth/drive.metadata.readonly,"
             "https://www.googleapis.com/auth/gmail.readonly,"
             "https://www.googleapis.com/auth/gmail.compose,"
             "https://www.googleapis.com/auth/calendar.readonly,"
