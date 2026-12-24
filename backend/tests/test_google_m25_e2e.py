@@ -179,7 +179,7 @@ def _make_connection(
         google_email="user@example.com",
         encrypted_credentials="encrypted-payload",
         granted_scopes=(
-            "https://www.googleapis.com/auth/spreadsheets.readonly,"
+            "https://www.googleapis.com/auth/spreadsheets,"
             "https://www.googleapis.com/auth/drive.metadata.readonly,"
             "https://www.googleapis.com/auth/gmail.readonly,"
             "https://www.googleapis.com/auth/gmail.compose,"
