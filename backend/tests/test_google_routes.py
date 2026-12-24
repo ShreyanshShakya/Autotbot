@@ -1,0 +1,81 @@
+"""Authenticated Google Workspace API route tests."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
+
+from app.auth.dependency import get_current_user
+from app.auth.models import User
+from app.core.config import Settings
+from app.integrations.google.models import GoogleConnection
+
+
+def test_google_connections_are_owner_scoped_and_disconnect_is_local_first(
+    tmp_path: Path,
+) -> None:
+    from app.main import create_app
+
+    settings = Settings(
+        database_path=str(tmp_path / "google-routes.db"),
+        app_env="development",
+        google_oauth_client_id="test-client-id",
+        google_oauth_client_secret="test-client-secret",
+        google_oauth_redirect_uri="http://localhost:8000/api/v1/integrations/google/callback",
+        google_credential_encryption_key=Fernet.generate_key().decode(),
+    )
+    app = create_app(settings=settings)
+    app.dependency_overrides[get_current_user] = lambda: User(
+        user_id="owner-a",
+        active=True,
+        role="user",
+    )
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        manager = app.state.credential_manager
+        repository = app.state.connection_repository
+        own = GoogleConnection(
+            user_id="owner-a",
+            google_account_id="google-a",
+            google_email="a@example.com",
+            encrypted_credentials=manager.encrypt(
+                {"access_token": "access-a", "refresh_token": "refresh-a"}
+            ),
+            granted_scopes="https://www.googleapis.com/auth/gmail.readonly",
+        )
+        other = GoogleConnection(
+            user_id="owner-b",
+            google_account_id="google-b",
+            google_email="b@example.com",
+            encrypted_credentials=manager.encrypt(
+                {"access_token": "access-b", "refresh_token": "refresh-b"}
+            ),
+            granted_scopes="https://www.googleapis.com/auth/gmail.readonly",
+        )
+        import asyncio
+
+        asyncio.run(repository.create(own))
+        asyncio.run(repository.create(other))
+
+        response = client.get("/api/v1/integrations/google/connections")
+        assert response.status_code == 200
+        payload = response.json()["connections"]
+        assert [item["google_email"] for item in payload] == ["a@example.com"]
+
+        forbidden = client.delete(
+            f"/api/v1/integrations/google/connections/{other.id}"
+        )
+        assert forbidden.status_code == 404
+
+        disconnected = client.delete(
+            f"/api/v1/integrations/google/connections/{own.id}"
+        )
+        assert disconnected.status_code == 200
+        assert disconnected.json() == {"status": "disconnected"}
+
+        stored = asyncio.run(repository.get_by_id(own.id, user_id="owner-a"))
+        assert stored is not None
+        assert stored.status.value == "revoked"
+        assert stored.encrypted_credentials == ""
