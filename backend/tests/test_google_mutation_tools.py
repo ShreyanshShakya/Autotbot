@@ -93,6 +93,7 @@ async def test_update_calendar_event_is_approval_gated_and_patches_only_requeste
         "event_id": "event/123",
         "summary": "Updated meeting",
         "start_time": "2026-12-25T10:00:00+05:30",
+        "end_time": "2026-12-25T11:00:00+05:30",
         "time_zone": "Asia/Kolkata",
     })
     assert result.success is True
@@ -105,6 +106,7 @@ async def test_update_calendar_event_is_approval_gated_and_patches_only_requeste
     assert kwargs["json"] == {
         "summary": "Updated meeting",
         "start": {"dateTime": "2026-12-25T10:00:00+05:30", "timeZone": "Asia/Kolkata"},
+        "end": {"dateTime": "2026-12-25T11:00:00+05:30", "timeZone": "Asia/Kolkata"},
     }
 
 
