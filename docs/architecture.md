@@ -1,5 +1,7 @@
 # Autobot Architecture Documentation
 
+> **Implementation status (2026-12-26):** This document contains an earlier milestone-oriented architecture view. Some boxes and labels below (including future client types and M1/M2 milestone labels) are historical or conceptual, not a complete description of the current deployed feature set. For the current supported capabilities and security boundaries, start with the [repository README](../README.md), [API reference](api.md), and [threat model](threat-model.md). The current system includes Google OIDC sessions, separate Google Workspace OAuth, chat orchestration, user-scoped Workspace tools, and approval-coordinated write operations.
+
 ## High-Level Architecture
 
 Autobot follows a modular, layered architecture that separates concerns between API, agent orchestration, LLM integration, tool management, and external service integrations.
