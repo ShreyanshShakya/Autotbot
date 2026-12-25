@@ -320,7 +320,18 @@ class ReadSheetRangeTool(BaseTool):
         from urllib.parse import quote
 
         encoded_spreadsheet_id = quote(spreadsheet_id, safe="")
-        encoded_range = quote(range_name, safe="!:
+        encoded_range = quote(range_name, safe="!:$")
+        client = GoogleApiClient(
+            self._settings, self._token_manager, self._user_id,
+            required_scopes=("https://www.googleapis.com/auth/spreadsheets.readonly",),
+        )
+        try:
+            response = await client.get(
+                f"/sheets/v4/spreadsheets/{encoded_spreadsheet_id}/values/{encoded_range}",
+                params={"valueRenderOption": value_render_option},
+            )
+        finally:
+            await client.close()
 
         if response.status_code == 404:
             return ToolResult(success=False, error=f"Spreadsheet '{spreadsheet_id}' or range '{range_name}' not found")
@@ -484,7 +495,12 @@ class SearchSheetDataTool(BaseTool):
                 from urllib.parse import quote
                 escaped_title = title.replace("'", "''")
                 range_name = f"'{escaped_title}'!A1:{column_end}{max_rows}"
-                encoded_range = quote(range_name, safe="!:
+                encoded_range = quote(range_name, safe="!:$")
+                encoded_spreadsheet_id = quote(spreadsheet_id, safe="")
+                range_response = await client.get(
+                    f"/sheets/v4/spreadsheets/{encoded_spreadsheet_id}/values/{encoded_range}",
+                    params={"valueRenderOption": "FORMATTED_VALUE"},
+                )
                 if range_response.status_code != 200:
                     continue
 
