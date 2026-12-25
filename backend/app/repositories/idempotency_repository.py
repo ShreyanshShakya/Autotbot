@@ -121,8 +121,18 @@ class IdempotencyRepository(BaseRepository):
                 try:
                     async with self._database.transaction(immediate=True) as connection:
                         await connection.execute(
-                            "DELETE FROM idempotency_keys WHERE key = ? AND owner_id = ?",
-                            (key, owner_id),
+                            """
+                            DELETE FROM idempotency_keys
+                            WHERE key = ? AND owner_id = ? AND request_hash = ?
+                              AND status = ? AND expires_at = ?
+                            """,
+                            (
+                                key,
+                                owner_id,
+                                request_hash,
+                                _IDEMPOTENCY_STATUS_COMPLETED,
+                                row["expires_at"],
+                            ),
                         )
                 except sqlite3.Error:
                     pass
@@ -179,8 +189,18 @@ class IdempotencyRepository(BaseRepository):
                 try:
                     async with self._database.transaction(immediate=True) as connection:
                         await connection.execute(
-                            "DELETE FROM idempotency_keys WHERE key = ? AND owner_id = ?",
-                            (key, owner_id),
+                            """
+                            DELETE FROM idempotency_keys
+                            WHERE key = ? AND owner_id = ? AND request_hash = ?
+                              AND status = ? AND expires_at = ?
+                            """,
+                            (
+                                key,
+                                owner_id,
+                                row["request_hash"],
+                                _IDEMPOTENCY_STATUS_COMPLETED,
+                                row["expires_at"],
+                            ),
                         )
                 except sqlite3.Error:
                     pass
