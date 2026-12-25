@@ -66,7 +66,7 @@ class Settings(BaseSettings):
         default=300,
         ge=1,
         le=1800,
-        description="Maximum wall-clock duration of one agent execution in seconds",
+        description="Deadline budget for LLM and tool operations during one agent execution",
     )
 
     max_conversation_messages: int = Field(
