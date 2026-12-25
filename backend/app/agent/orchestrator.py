@@ -764,10 +764,11 @@ class AgentOrchestrator:
 
         trimmed = [message for position, message in enumerate(messages) if position in selected]
         if len(trimmed) < len(messages):
+            original_size = 2 + sum(sizes) + max(0, len(messages) - 1)
             logger.debug(
                 "Trimmed LLM conversation context from %d messages/%d bytes to %d messages/%d bytes",
                 len(messages),
-                total_size(set(range(len(messages)))),
+                original_size,
                 len(trimmed),
                 total_size(selected),
             )
