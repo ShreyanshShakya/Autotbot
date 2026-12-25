@@ -17,6 +17,7 @@ from app.agent.models import (
     ToolExecutionSummary,
 )
 from app.agent.system_prompt import get_system_prompt
+from app.agent.trace_context import execution_trace_id
 from app.approval.service import ApprovalService
 from app.core.config import Settings, get_settings
 from app.core.exceptions import (
@@ -94,6 +95,7 @@ class AgentOrchestrator:
         """Execute an agent task and emit a sanitized end-to-end duration event."""
         execution_id = uuid4().hex
         started = time.perf_counter()
+        trace_token = execution_trace_id.set(execution_id)
         outcome = "failed"
         result: AgentResult | None = None
         try:
@@ -117,6 +119,7 @@ class AgentOrchestrator:
                     "tool_count": len(result.tool_executions) if result is not None else None,
                 },
             )
+            execution_trace_id.reset(trace_token)
 
     async def _execute(
         self,
@@ -617,6 +620,7 @@ class AgentOrchestrator:
                 "Agent tool execution completed",
                 extra={
                     "operation": "tool_execute",
+                    "execution_id": execution_trace_id.get(),
                     "tool_name": processed.tool_name,
                     "outcome": (
                         "success" if "tool_result" in locals() and tool_result.success
