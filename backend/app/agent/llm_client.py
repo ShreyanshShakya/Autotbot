@@ -1,15 +1,19 @@
 """LLM client for OpenRouter integration."""
 
+import asyncio
+import logging
 from typing import Any
 
 import httpx
-from openai import AsyncOpenAI
+from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 from pydantic import BaseModel
 
 from app.core.config import Settings, get_settings
 from app.core.http_client import make_async_client
 from app.core.exceptions import ConfigurationError, LLMError
 from app.tools.registry import get_registry
+
+logger = logging.getLogger(__name__)
 
 
 class LLMMessage(BaseModel):
@@ -136,8 +140,38 @@ class LLMClient:
                 params["tools"] = tools
                 params["tool_choice"] = tool_choice
 
-            # Make API call
-            response = await self.client.chat.completions.create(**params)
+            # LLM requests are stateless from Autobot's perspective. Retry only
+            # transport failures and explicitly transient HTTP statuses; never
+            # retry authentication, validation, or other permanent API errors.
+            response = None
+            max_retries = self._settings.llm_retry_attempts
+            for attempt in range(max_retries + 1):
+                try:
+                    response = await self.client.chat.completions.create(**params)
+                    break
+                except Exception as exc:
+                    if attempt >= max_retries or not self._is_retryable_error(exc):
+                        status_code = getattr(exc, "status_code", None)
+                        status_text = f", HTTP {status_code}" if status_code is not None else ""
+                        raise LLMError(
+                            f"LLM request failed ({type(exc).__name__}{status_text})"
+                        ) from exc
+
+                    delay = min(
+                        self._settings.llm_retry_backoff_seconds * (2 ** attempt),
+                        2.0,
+                    )
+                    logger.warning(
+                        "Retryable LLM request failure (%s); retry %d/%d in %.2fs",
+                        type(exc).__name__,
+                        attempt + 1,
+                        max_retries,
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+
+            if response is None:
+                raise LLMError("LLM request failed without a response")
 
             # Parse response
             choice = response.choices[0]
@@ -173,8 +207,22 @@ class LLMClient:
                 ),
             )
 
+        except LLMError:
+            raise
         except Exception as e:
-            raise LLMError(f"LLM request failed: {e}") from e
+            # Provider exception messages can contain request/response details.
+            # Keep public errors bounded and avoid leaking those payloads.
+            raise LLMError(f"LLM request failed ({type(e).__name__})") from e
+
+    @staticmethod
+    def _is_retryable_error(exc: Exception) -> bool:
+        """Return true only for transient transport or HTTP failures."""
+        if isinstance(exc, APIConnectionError):
+            return True
+        if isinstance(exc, APIStatusError):
+            status_code = exc.status_code
+            return status_code in {408, 409, 429} or status_code >= 500
+        return False
 
     async def chat_completion_with_tools(
         self,
