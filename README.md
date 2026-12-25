@@ -47,41 +47,21 @@ These tasks require context switching between applications and manual data manip
 
 ## System Architecture
 
+```mermaid
 flowchart TB
-
     U["User"] --> UI["Streamlit Frontend"]
-
     UI --> API["FastAPI Backend"]
-
-    API --> AUTH["Authentication & Session Management"]
-    API --> AGENT["AI Agent / Orchestration"]
-
+    API --> AGENT["AI Agent"]
     AGENT --> LLM["OpenRouter LLM"]
     LLM --> AGENT
-
     AGENT --> TR["Tool Registry"]
-
-    TR --> CALC["Calculation Tools"]
     TR --> GMAIL["Gmail Tools"]
-    TR --> CAL["Google Calendar Tools"]
+    TR --> CAL["Calendar Tools"]
     TR --> SHEETS["Google Sheets Tools"]
-    TR --> DRIVE["Google Drive Tools"]
-
-    GMAIL --> APPROVAL["Human Approval Gate"]
-    CAL --> APPROVAL
-    SHEETS --> APPROVAL
-    DRIVE --> APPROVAL
-
-    APPROVAL --> EXEC["Validated Tool Execution"]
-
-    AUTH --> DB[("SQLite Database")]
+    TR --> APPROVAL["Human Approval"]
+    APPROVAL --> EXEC["Validated Execution"]
     EXEC --> GOOGLE["Google Workspace APIs"]
-    EXEC --> DB
-
-    style APPROVAL fill:#fff2cc,stroke:#d6a400,color:#333
-    style LLM fill:#d9ead3,stroke:#38761d,color:#333
-    style API fill:#cfe2f3,stroke:#0b5394,color:#333
-
+```
 
 ## Architecture Overview
 
