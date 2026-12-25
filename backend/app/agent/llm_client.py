@@ -2,7 +2,9 @@
 
 import asyncio
 import logging
+import time
 from typing import Any
+from uuid import uuid4
 
 import httpx
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
@@ -145,18 +147,25 @@ class LLMClient:
             # retry authentication, validation, or other permanent API errors.
             response = None
             max_retries = self._settings.llm_retry_attempts
+            request_id = uuid4().hex
             for attempt in range(max_retries + 1):
+                attempt_started = time.perf_counter()
+                outcome = "cancelled"
+                status_code = None
                 try:
                     response = await self.client.chat.completions.create(**params)
+                    outcome = "success"
                     break
                 except Exception as exc:
+                    status_code = getattr(exc, "status_code", None)
                     if attempt >= max_retries or not self._is_retryable_error(exc):
-                        status_code = getattr(exc, "status_code", None)
+                        outcome = "failed"
                         status_text = f", HTTP {status_code}" if status_code is not None else ""
                         raise LLMError(
                             f"LLM request failed ({type(exc).__name__}{status_text})"
                         ) from exc
 
+                    outcome = "retrying"
                     delay = min(
                         self._settings.llm_retry_backoff_seconds * (2 ** attempt),
                         2.0,
@@ -169,6 +178,20 @@ class LLMClient:
                         delay,
                     )
                     await asyncio.sleep(delay)
+                finally:
+                    logger.info(
+                        "LLM request attempt completed",
+                        extra={
+                            "request_id": request_id,
+                            "operation": "chat_completion",
+                            "attempt": attempt + 1,
+                            "outcome": outcome,
+                            "duration_ms": round(
+                                (time.perf_counter() - attempt_started) * 1000, 2
+                            ),
+                            "http_status": status_code,
+                        },
+                    )
 
             if response is None:
                 raise LLMError("LLM request failed without a response")
