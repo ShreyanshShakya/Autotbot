@@ -78,6 +78,31 @@ async def test_transient_server_error_retries_then_succeeds(monkeypatch: pytest.
 
 
 @pytest.mark.asyncio
+async def test_request_attempt_logs_safe_latency_metadata(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    sleep = AsyncMock()
+    monkeypatch.setattr("app.agent.llm_client.asyncio.sleep", sleep)
+    client, completions = _client([_status_error(503), _success_response()], retries=1)
+
+    with caplog.at_level("INFO", logger="app.agent.llm_client"):
+        result = await client.chat_completion(messages=[])
+
+    records = [
+        record for record in caplog.records
+        if record.message == "LLM request attempt completed"
+    ]
+    assert result.content == "Recovered response"
+    assert len(records) == 2
+    assert [record.outcome for record in records] == ["retrying", "success"]
+    assert all(record.operation == "chat_completion" for record in records)
+    assert all(record.duration_ms >= 0 for record in records)
+    assert all(record.request_id for record in records)
+    assert all(not hasattr(record, "prompt") for record in records)
+    assert completions.calls == 2
+
+
+@pytest.mark.asyncio
 async def test_connection_failure_retries_only_up_to_configured_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
