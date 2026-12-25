@@ -243,22 +243,15 @@ class GetSpreadsheetMetadataTool(BaseTool):
 
 
 class ReadSheetRangeTool(BaseTool):
-    """Read a range of cells from a spreadsheet.
+    """Read a bounded number of cells from a spreadsheet range."""
 
-    Uses the Google Sheets API to retrieve cell values from a specified
-    range using A1 notation.
-    """
+    _DEFAULT_MAX_CELLS = 10000
+    _MAX_CELLS = 50000
 
-    def __init__(
-        self,
-        settings: Any,
-        token_manager: TokenManager,
-        user_id: str,
-    ) -> None:
+    def __init__(self, settings: Any, token_manager: TokenManager, user_id: str) -> None:
         self._settings = settings
         self._token_manager = token_manager
         self._user_id = user_id
-        self._client: GoogleApiClient | None = None
 
     @property
     def name(self) -> str:
@@ -266,7 +259,7 @@ class ReadSheetRangeTool(BaseTool):
 
     @property
     def description(self) -> str:
-        return "Read cell values from a spreadsheet range using A1 notation"
+        return "Read cell values from a spreadsheet range using A1 notation (bounded result size)"
 
     @property
     def permission(self) -> ToolPermission:
@@ -282,23 +275,24 @@ class ReadSheetRangeTool(BaseTool):
             description=self.description,
             arguments={
                 "spreadsheet_id": ToolArgumentSchema(
-                    type="string",
-                    description="The ID of the spreadsheet to read from",
-                    required=True,
+                    type="string", description="The ID of the spreadsheet to read from", required=True
                 ),
                 "range": ToolArgumentSchema(
-                    type="string",
-                    description="The A1 notation of the range to read (e.g., 'Sheet1!A1:C10')",
+                    type="string", description="The A1 notation of the range to read (e.g., 'Sheet1!A1:C10')",
                     required=True,
                 ),
                 "value_render_option": ToolArgumentSchema(
                     type="string",
-                    description=(
-                        "How values should be rendered "
-                        "(FORMATTED_VALUE, UNFORMATTED_VALUE, FORMULA)"
-                    ),
+                    description="How values should be rendered (FORMATTED_VALUE, UNFORMATTED_VALUE, FORMULA)",
                     required=False,
                     default="FORMATTED_VALUE",
+                    enum=["FORMATTED_VALUE", "UNFORMATTED_VALUE", "FORMULA"],
+                ),
+                "max_cells": ToolArgumentSchema(
+                    type="integer",
+                    description="Maximum number of cells returned (default 10000, maximum 50000)",
+                    required=False,
+                    default=self._DEFAULT_MAX_CELLS,
                 ),
             },
             permission=self.permission,
@@ -306,82 +300,85 @@ class ReadSheetRangeTool(BaseTool):
         )
 
     async def execute(self, arguments: dict[str, Any]) -> ToolResult:
-        """Read a range of cells using the Google Sheets API."""
         spreadsheet_id = arguments.get("spreadsheet_id")
-        if not spreadsheet_id or not isinstance(spreadsheet_id, str):
-            return ToolResult(
-                success=False,
-                error="spreadsheet_id is required and must be a string",
-            )
-
         range_name = arguments.get("range")
-        if not range_name or not isinstance(range_name, str):
-            return ToolResult(
-                success=False,
-                error="range is required and must be a string",
-            )
+        if not isinstance(spreadsheet_id, str) or not spreadsheet_id.strip():
+            return ToolResult(success=False, error="spreadsheet_id is required and must be a string")
+        if not isinstance(range_name, str) or not range_name.strip():
+            return ToolResult(success=False, error="range is required and must be a string")
+
+        try:
+            max_cells = int(arguments.get("max_cells", self._DEFAULT_MAX_CELLS))
+        except (TypeError, ValueError):
+            max_cells = self._DEFAULT_MAX_CELLS
+        max_cells = min(max(max_cells, 1), self._MAX_CELLS)
 
         value_render_option = arguments.get("value_render_option", "FORMATTED_VALUE")
+        if value_render_option not in ("FORMATTED_VALUE", "UNFORMATTED_VALUE", "FORMULA"):
+            return ToolResult(success=False, error="value_render_option must be FORMATTED_VALUE, UNFORMATTED_VALUE, or FORMULA")
 
         client = GoogleApiClient(
-            self._settings,
-            self._token_manager,
-            self._user_id,
+            self._settings, self._token_manager, self._user_id,
             required_scopes=("https://www.googleapis.com/auth/spreadsheets.readonly",),
         )
         try:
             response = await client.get(
                 f"/sheets/v4/spreadsheets/{spreadsheet_id}/values/{range_name}",
-                params={
-                    "valueRenderOption": value_render_option,
-                },
+                params={"valueRenderOption": value_render_option},
             )
         finally:
             await client.close()
 
         if response.status_code == 404:
-            return ToolResult(
-                success=False,
-                error=f"Spreadsheet '{spreadsheet_id}' or range '{range_name}' not found",
-            )
+            return ToolResult(success=False, error=f"Spreadsheet '{spreadsheet_id}' or range '{range_name}' not found")
         if response.status_code != 200:
-            return ToolResult(
-                success=False,
-                error=f"Google Sheets API error: {response.status_code}",
-            )
+            return ToolResult(success=False, error=f"Google Sheets API error: {response.status_code}")
 
         data = response.json()
-        values = data.get("values", [])
+        source_values = data.get("values", [])
+        values: list[list[Any]] = []
+        remaining = max_cells
+        truncated = False
+        for row in source_values:
+            if remaining <= 0:
+                truncated = True
+                break
+            row_values = list(row[:remaining])
+            values.append(row_values)
+            remaining -= len(row_values)
+            if len(row_values) < len(row):
+                truncated = True
+                break
 
         return ToolResult(
             success=True,
             data={
                 "spreadsheet_id": spreadsheet_id,
-                "range": range_name,
+                "range": data.get("range", range_name),
                 "values": values,
                 "row_count": len(values),
                 "column_count": max((len(row) for row in values), default=0),
+                "cell_count": sum(len(row) for row in values),
+                "max_cells": max_cells,
+                "truncated": truncated,
             },
         )
 
 
 class SearchSheetDataTool(BaseTool):
-    """Search for data within a spreadsheet.
+    """Search a bounded rectangular region across spreadsheet tabs."""
 
-    Retrieves all values from specified sheets and performs a client-side
-    search for matching cells. Returns matching cell locations and values.
-    """
+    _DEFAULT_MAX_RESULTS = 50
+    _MAX_RESULTS = 100
+    _DEFAULT_MAX_ROWS = 500
+    _MAX_ROWS = 5000
+    _DEFAULT_MAX_COLUMNS = 20
+    _MAX_COLUMNS = 26
 
-    def __init__(
-        self,
-        settings: Any,
-        token_manager: TokenManager,
-        user_id: str,
-    ) -> None:
+    def __init__(self, settings: Any, token_manager: TokenManager, user_id: str) -> None:
         self._settings = settings
         self._token_manager = token_manager
         self._user_id = user_id
-        self._client: GoogleApiClient | None = None
 
     @property
     def name(self) -> str:
@@ -389,7 +386,7 @@ class SearchSheetDataTool(BaseTool):
 
     @property
     def description(self) -> str:
-        return "Search for data within a spreadsheet and return matching cells"
+        return "Search a bounded range of spreadsheet cells and return matching locations"
 
     @property
     def permission(self) -> ToolPermission:
@@ -405,145 +402,138 @@ class SearchSheetDataTool(BaseTool):
             description=self.description,
             arguments={
                 "spreadsheet_id": ToolArgumentSchema(
-                    type="string",
-                    description="The ID of the spreadsheet to search",
-                    required=True,
+                    type="string", description="The spreadsheet ID to search", required=True
                 ),
                 "query": ToolArgumentSchema(
-                    type="string",
-                    description="The search query to match against cell values",
-                    required=True,
+                    type="string", description="The search query to match against cell values", required=True
                 ),
                 "sheet_name": ToolArgumentSchema(
-                    type="string",
-                    description="Optional sheet name to limit the search",
-                    required=False,
+                    type="string", description="Optional sheet name to limit the search", required=False
                 ),
                 "max_results": ToolArgumentSchema(
-                    type="integer",
-                    description="Maximum number of results to return",
-                    required=False,
-                    default=50,
+                    type="integer", description="Maximum matches to return (default 50, maximum 100)",
+                    required=False, default=self._DEFAULT_MAX_RESULTS,
+                ),
+                "max_rows": ToolArgumentSchema(
+                    type="integer", description="Maximum rows scanned per sheet (default 500, maximum 5000)",
+                    required=False, default=self._DEFAULT_MAX_ROWS,
+                ),
+                "max_columns": ToolArgumentSchema(
+                    type="integer", description="Maximum columns scanned per sheet (default 20, maximum 26)",
+                    required=False, default=self._DEFAULT_MAX_COLUMNS,
                 ),
             },
             permission=self.permission,
             approval=self.approval,
         )
 
+    @staticmethod
+    def _column_name(number: int) -> str:
+        result = ""
+        while number:
+            number, remainder = divmod(number - 1, 26)
+            result = chr(65 + remainder) + result
+        return result
+
+    @staticmethod
+    def _bounded_int(value: Any, default: int, maximum: int) -> int:
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            parsed = default
+        return min(max(parsed, 1), maximum)
+
     async def execute(self, arguments: dict[str, Any]) -> ToolResult:
-        """Search for data within a spreadsheet."""
         spreadsheet_id = arguments.get("spreadsheet_id")
-        if not spreadsheet_id or not isinstance(spreadsheet_id, str):
-            return ToolResult(
-                success=False,
-                error="spreadsheet_id is required and must be a string",
-            )
-
         query = arguments.get("query")
-        if not query or not isinstance(query, str):
-            return ToolResult(
-                success=False,
-                error="query is required and must be a string",
-            )
+        if not isinstance(spreadsheet_id, str) or not spreadsheet_id.strip():
+            return ToolResult(success=False, error="spreadsheet_id is required and must be a string")
+        if not isinstance(query, str) or not query.strip():
+            return ToolResult(success=False, error="query is required and must be a string")
 
-        max_results = int(arguments.get("max_results", 50))
+        max_results = self._bounded_int(arguments.get("max_results", self._DEFAULT_MAX_RESULTS), self._DEFAULT_MAX_RESULTS, self._MAX_RESULTS)
+        max_rows = self._bounded_int(arguments.get("max_rows", self._DEFAULT_MAX_ROWS), self._DEFAULT_MAX_ROWS, self._MAX_ROWS)
+        max_columns = self._bounded_int(arguments.get("max_columns", self._DEFAULT_MAX_COLUMNS), self._DEFAULT_MAX_COLUMNS, self._MAX_COLUMNS)
+        sheet_filter = arguments.get("sheet_name")
+        if sheet_filter is not None and (not isinstance(sheet_filter, str) or not sheet_filter.strip()):
+            return ToolResult(success=False, error="sheet_name must be a non-empty string when provided")
 
-        # First, get spreadsheet metadata to determine sheet names
         client = GoogleApiClient(
-            self._settings,
-            self._token_manager,
-            self._user_id,
+            self._settings, self._token_manager, self._user_id,
             required_scopes=("https://www.googleapis.com/auth/spreadsheets.readonly",),
         )
         try:
-            response = await client.get(
+            metadata_response = await client.get(
                 f"/sheets/v4/spreadsheets/{spreadsheet_id}",
-                params={
-                    "fields": "sheets.properties.title,sheets.properties.sheetId",
+                params={"fields": "sheets.properties.title,sheets.properties.sheetId"},
+            )
+            if metadata_response.status_code == 404:
+                return ToolResult(success=False, error=f"Spreadsheet '{spreadsheet_id}' not found or not accessible")
+            if metadata_response.status_code != 200:
+                return ToolResult(success=False, error=f"Google Sheets API error: {metadata_response.status_code}")
+
+            sheets = metadata_response.json().get("sheets", [])
+            matches: list[dict[str, Any]] = []
+            query_lower = query.casefold()
+            scanned_sheets: list[str] = []
+            scanned_cells = 0
+            column_end = self._column_name(max_columns)
+            scan_truncated = False
+
+            for sheet in sheets:
+                sheet_props = sheet.get("properties", {})
+                title = sheet_props.get("title", "")
+                if sheet_filter and title != sheet_filter:
+                    continue
+                if not isinstance(title, str) or not title:
+                    continue
+
+                from urllib.parse import quote
+                range_name = f"{title}!A1:{column_end}{max_rows}"
+                encoded_range = quote(range_name, safe="!:$'")
+                range_response = await client.get(
+                    f"/sheets/v4/spreadsheets/{spreadsheet_id}/values/{encoded_range}",
+                    params={"valueRenderOption": "FORMATTED_VALUE"},
+                )
+                if range_response.status_code != 200:
+                    continue
+
+                scanned_sheets.append(title)
+                values = range_response.json().get("values", [])
+                scanned_cells += sum(len(row) for row in values)
+                for row_idx, row in enumerate(values):
+                    for col_idx, cell_value in enumerate(row):
+                        if cell_value is not None and query_lower in str(cell_value).casefold():
+                            matches.append({
+                                "sheet_name": title,
+                                "sheet_id": sheet_props.get("sheetId"),
+                                "row": row_idx + 1,
+                                "column": col_idx + 1,
+                                "value": cell_value,
+                            })
+                            if len(matches) >= max_results:
+                                scan_truncated = True
+                                break
+                    if scan_truncated:
+                        break
+                if scan_truncated:
+                    break
+
+            return ToolResult(
+                success=True,
+                data={
+                    "spreadsheet_id": spreadsheet_id,
+                    "query": query,
+                    "matches": matches,
+                    "match_count": len(matches),
+                    "truncated": scan_truncated,
+                    "scanned_sheets": scanned_sheets,
+                    "scanned_cells": scanned_cells,
+                    "scan_limits": {"rows_per_sheet": max_rows, "columns_per_sheet": max_columns},
                 },
             )
         finally:
             await client.close()
-
-        if response.status_code == 404:
-            return ToolResult(
-                success=False,
-                error=f"Spreadsheet '{spreadsheet_id}' not found or not accessible",
-            )
-        if response.status_code != 200:
-            return ToolResult(
-                success=False,
-                error=f"Google Sheets API error: {response.status_code}",
-            )
-
-        data = response.json()
-        sheets = data.get("sheets", [])
-        sheet_name = arguments.get("sheet_name")
-
-        matches: list[dict[str, Any]] = []
-        query_lower = query.lower()
-
-        for sheet in sheets:
-            sheet_props = sheet.get("properties", {})
-            sheet_title = sheet_props.get("title", "")
-            if sheet_name and sheet_title != sheet_name:
-                continue
-
-            sheet_id = sheet_props.get("sheetId")
-            range_name = f"{sheet_title}!A:Z"
-
-            client2 = GoogleApiClient(
-                self._settings,
-                self._token_manager,
-                self._user_id,
-                required_scopes=("https://www.googleapis.com/auth/spreadsheets.readonly",),
-            )
-            try:
-                range_response = await client2.get(
-                    f"/sheets/v4/spreadsheets/{spreadsheet_id}/values/{range_name}",
-                    params={
-                        "valueRenderOption": "FORMATTED_VALUE",
-                    },
-                )
-            finally:
-                await client2.close()
-
-            if range_response.status_code != 200:
-                continue
-
-            range_data = range_response.json()
-            values = range_data.get("values", [])
-
-            for row_idx, row in enumerate(values):
-                for col_idx, cell_value in enumerate(row):
-                    if cell_value and query_lower in str(cell_value).lower():
-                        matches.append(
-                            {
-                                "sheet_name": sheet_title,
-                                "sheet_id": sheet_id,
-                                "row": row_idx + 1,
-                                "column": col_idx + 1,
-                                "value": cell_value,
-                            }
-                        )
-                        if len(matches) >= max_results:
-                            break
-                if len(matches) >= max_results:
-                    break
-            if len(matches) >= max_results:
-                break
-
-        return ToolResult(
-            success=True,
-            data={
-                "spreadsheet_id": spreadsheet_id,
-                "query": query,
-                "matches": matches,
-                "match_count": len(matches),
-                "truncated": len(matches) >= max_results,
-            },
-        )
-
 
 
 class WriteSheetRangeTool(BaseTool):
