@@ -746,6 +746,8 @@ class AgentOrchestrator:
         # when the selected indices are reconstructed below.
         candidates = sorted(units, key=lambda unit: unit[-1], reverse=True)
         for unit in candidates:
+            if any(item in required_indices for item in unit):
+                continue
             additional_count = len(unit)
             proposed_count = selected_count + additional_count
             if proposed_count > max_messages:
