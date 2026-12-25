@@ -1893,3 +1893,196 @@ class TestExecutionCoordinatorSizeEnforcement:
 
         finally:
             await database.close()
+
+
+class TestConversationContextTrimming:
+    """Bound LLM request context without mutating the complete execution history."""
+
+    @staticmethod
+    def _orchestrator(max_messages: int = 50, max_bytes: int = 32768) -> AgentOrchestrator:
+        settings = Settings(
+            openrouter_api_key="test-key",
+            openrouter_model="test-model",
+            max_conversation_messages=max_messages,
+            max_conversation_bytes=max_bytes,
+        )
+        return AgentOrchestrator(settings=settings)
+
+    def test_preserves_system_and_current_request_and_prefers_recent_history(self) -> None:
+        from app.agent.llm_client import LLMMessage
+
+        orch = self._orchestrator(max_messages=4)
+        current = LLMMessage(role="user", content="current request")
+        messages = [
+            LLMMessage(role="system", content="system prompt"),
+            LLMMessage(role="user", content="old request 1"),
+            LLMMessage(role="assistant", content="old answer 1"),
+            LLMMessage(role="user", content="old request 2"),
+            LLMMessage(role="assistant", content="old answer 2"),
+            current,
+        ]
+
+        trimmed = orch._trim_conversation_context(messages, current)
+
+        assert [message.content for message in trimmed] == [
+            "system prompt",
+            "old request 2",
+            "old answer 2",
+            "current request",
+        ]
+        assert trimmed[0].role == "system"
+        assert trimmed[-1] is current
+        assert len(trimmed) <= 4
+
+    def test_oversized_history_is_skipped_and_utf8_budget_is_respected(self) -> None:
+        from app.agent.llm_client import LLMMessage
+
+        orch = self._orchestrator(max_messages=10, max_bytes=1024)
+        current = LLMMessage(role="user", content="current 🙂")
+        messages = [
+            LLMMessage(role="system", content="system"),
+            LLMMessage(role="user", content="older compact context"),
+            LLMMessage(role="assistant", content="compact answer"),
+            LLMMessage(role="user", content="你好🙂" * 1000),
+            current,
+        ]
+
+        trimmed = orch._trim_conversation_context(messages, current)
+        serialized = json.dumps(
+            [message.model_dump(exclude_none=True) for message in trimmed],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+
+        assert len(serialized.encode("utf-8")) <= 1024
+        assert any(message.content == "older compact context" for message in trimmed)
+        assert trimmed[-1] is current
+
+    def test_tool_call_and_all_matching_results_are_atomic(self) -> None:
+        from app.agent.llm_client import LLMMessage
+
+        current = LLMMessage(role="user", content="current request")
+        messages = [
+            LLMMessage(role="system", content="system"),
+            current,
+            LLMMessage(
+                role="assistant",
+                tool_calls=[
+                    {"id": "call_a", "type": "function", "function": {"name": "a"}},
+                    {"id": "call_b", "type": "function", "function": {"name": "b"}},
+                ],
+            ),
+            LLMMessage(role="tool", tool_call_id="call_a", content='{"ok":true}'),
+            LLMMessage(role="tool", tool_call_id="call_b", content='{"ok":true}'),
+        ]
+
+        too_small = self._orchestrator(max_messages=4)
+        trimmed_small = too_small._trim_conversation_context(messages, current)
+        assert [message.role for message in trimmed_small] == ["system", "user"]
+
+        exact_fit = self._orchestrator(max_messages=5)
+        trimmed_exact = exact_fit._trim_conversation_context(messages, current)
+        assert [message.role for message in trimmed_exact] == [
+            "system",
+            "user",
+            "assistant",
+            "tool",
+            "tool",
+        ]
+        assert [message.tool_call_id for message in trimmed_exact[-2:]] == [
+            "call_a",
+            "call_b",
+        ]
+
+    def test_incomplete_tool_exchange_and_orphan_tool_message_are_dropped(self) -> None:
+        from app.agent.llm_client import LLMMessage
+
+        current = LLMMessage(role="user", content="current request")
+        messages = [
+            LLMMessage(role="system", content="system"),
+            LLMMessage(
+                role="assistant",
+                tool_calls=[
+                    {"id": "call_missing", "type": "function", "function": {"name": "x"}}
+                ],
+            ),
+            LLMMessage(role="tool", tool_call_id="unrelated", content="fabricated"),
+            current,
+        ]
+
+        trimmed = self._orchestrator()._trim_conversation_context(messages, current)
+        assert [message.role for message in trimmed] == ["system", "user"]
+
+    def test_required_messages_over_budget_fail_closed(self) -> None:
+        from app.agent.llm_client import LLMMessage
+
+        current = LLMMessage(role="user", content="x" * 2000)
+        messages = [LLMMessage(role="system", content="system"), current]
+
+        with pytest.raises(ValueError, match="exceed"):
+            self._orchestrator(max_bytes=1024)._trim_conversation_context(messages, current)
+
+    @pytest.mark.asyncio
+    async def test_each_llm_request_is_trimmed_but_returned_history_is_complete(
+        self, mock_llm_client: AsyncMock, mock_registry: ToolRegistry
+    ) -> None:
+        from app.agent.llm_client import LLMMessage
+
+        settings = Settings(
+            openrouter_api_key="test-key",
+            openrouter_model="test-model",
+            max_agent_iterations=5,
+            max_conversation_messages=4,
+            max_conversation_bytes=32768,
+        )
+        orch = AgentOrchestrator(
+            llm_client=mock_llm_client,
+            registry=mock_registry,
+            settings=settings,
+            max_iterations=5,
+        )
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    {
+                        "id": "call_context_test",
+                        "type": "function",
+                        "function": {
+                            "name": "calculate",
+                            "arguments": '{"expression": "2 + 2"}',
+                        },
+                    }
+                ],
+                finish_reason="tool_calls",
+            ),
+            LLMResponse(content="The result is 4.", tool_calls=None, finish_reason="stop"),
+        ]
+        history = [
+            {"role": "user", "content": "older question"},
+            {"role": "assistant", "content": "older answer"},
+        ]
+
+        result = await orch.execute("Calculate 2 + 2", conversation_history=history)
+
+        first_request = mock_llm_client.chat_completion.call_args_list[0].kwargs["messages"]
+        second_request = mock_llm_client.chat_completion.call_args_list[1].kwargs["messages"]
+        assert len(first_request) == 4
+        assert [message.role for message in second_request] == [
+            "system",
+            "user",
+            "assistant",
+            "tool",
+        ]
+        assert second_request[1].content == "Calculate 2 + 2"
+        assert second_request[2].tool_calls[0]["id"] == "call_context_test"
+        assert second_request[3].tool_call_id == "call_context_test"
+
+        # Trimming applies only to each request copy; callers still receive the
+        # complete history, including the older turns and tool exchange.
+        assert result.conversation_history[0]["content"] == "older question"
+        assert result.conversation_history[1]["content"] == "older answer"
+        assert any(
+            item.get("tool_call_id") == "call_context_test"
+            for item in result.conversation_history
+        )
