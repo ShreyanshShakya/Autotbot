@@ -79,9 +79,15 @@ class ListCalendarEventsTool(BaseTool):
                 ),
                 "max_results": ToolArgumentSchema(
                     type="integer",
-                    description="Maximum number of events to return",
+                    description="Maximum number of events to return (default 10, maximum 100)",
                     required=False,
                     default=10,
+                ),
+                "max_description_chars": ToolArgumentSchema(
+                    type="integer",
+                    description="Maximum description characters per event (default 4000, maximum 12000)",
+                    required=False,
+                    default=4000,
                 ),
                 "page_token": ToolArgumentSchema(
                     type="string",
@@ -115,6 +121,16 @@ class ListCalendarEventsTool(BaseTool):
         except (TypeError, ValueError):
             max_results = 10
 
+        max_results = min(max(max_results, 1), 100)
+        try:
+            max_description_chars = int(arguments.get("max_description_chars", 4000))
+        except (TypeError, ValueError):
+            max_description_chars = 4000
+        max_description_chars = min(max(max_description_chars, 1), 12000)
+
+        from urllib.parse import quote
+
+        encoded_calendar_id = quote(str(calendar_id), safe="")
         client = GoogleApiClient(
             self._settings,
             self._token_manager,
@@ -123,14 +139,15 @@ class ListCalendarEventsTool(BaseTool):
         )
         try:
             response = await client.get(
-                f"/calendar/v3/calendars/{calendar_id}/events",
+                f"/calendar/v3/calendars/{encoded_calendar_id}/events",
                 params={
                     "timeMin": time_min,
                     "timeMax": time_max,
-                    "maxResults": min(max(max_results, 1), 2500),
+                    "maxResults": max_results,
                     "singleEvents": "true",
                     "orderBy": "startTime",
-                    **({"pageToken": page_token} if page_token else {}),
+                    "fields": "items(id,summary,description,start,end,location,status,attendees(email)),nextPageToken",
+                    **({"pageToken": page_token} if isinstance(page_token, str) and page_token else {}),
                 },
             )
         finally:
@@ -157,7 +174,15 @@ class ListCalendarEventsTool(BaseTool):
                 {
                     "event_id": item.get("id"),
                     "summary": item.get("summary"),
-                    "description": item.get("description"),
+                    "description": (
+                        item.get("description", "")[:max_description_chars]
+                        if isinstance(item.get("description"), str)
+                        else item.get("description")
+                    ),
+                    "description_truncated": (
+                        isinstance(item.get("description"), str)
+                        and len(item.get("description", "")) > max_description_chars
+                    ),
                     "start": start.get("dateTime") or start.get("date"),
                     "end": end.get("dateTime") or end.get("date"),
                     "location": item.get("location"),
@@ -174,6 +199,8 @@ class ListCalendarEventsTool(BaseTool):
                 "time_max": time_max,
                 "events": events,
                 "count": len(events),
+                "max_results": max_results,
+                "max_description_chars": max_description_chars,
                 "next_page_token": data.get("nextPageToken"),
             },
         )
