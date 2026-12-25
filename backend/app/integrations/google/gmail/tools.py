@@ -318,6 +318,12 @@ class GetEmailTool(BaseTool):
                 error="message_id is required and must be a string",
             )
 
+        try:
+            max_body_chars = int(arguments.get("max_body_chars", 12000))
+        except (TypeError, ValueError):
+            max_body_chars = 12000
+        max_body_chars = min(max(max_body_chars, 1), 50000)
+
         client = GoogleApiClient(
             self._settings,
             self._token_manager,
