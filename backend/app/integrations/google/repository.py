@@ -262,20 +262,26 @@ class GoogleConnectionRepository:
     async def list_by_user(
         self,
         user_id: str,
+        *,
+        include_revoked: bool = False,
     ) -> list[GoogleConnection]:
-        """List non-revoked Google connections for a user."""
+        """List a user's connections, excluding revoked records by default.
+
+        Set include_revoked for lifecycle/error handling paths that must
+        distinguish a revoked connection from a user who never connected.
+        """
         async with self._database.connection() as connection_obj:
-            cursor = await connection_obj.execute(
-                """
+            query = """
                 SELECT connection_id, user_id, google_account_id, google_email,
                        encrypted_credentials, granted_scopes, status,
                        created_at, updated_at, token_expiry, last_refreshed_at
                 FROM google_connections
-                WHERE user_id = ? AND status != 'revoked'
-                ORDER BY created_at ASC, connection_id ASC
-                """,
-                (user_id,),
-            )
+                WHERE user_id = ?
+            """
+            if not include_revoked:
+                query += " AND status != 'revoked'"
+            query += " ORDER BY created_at ASC, connection_id ASC"
+            cursor = await connection_obj.execute(query, (user_id,))
             rows = await cursor.fetchall()
         return [self._row_to_connection(row) for row in rows]
 

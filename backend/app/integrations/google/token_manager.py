@@ -146,14 +146,33 @@ class TokenManager:
         else:
             connections = await self._connection_repository.list_by_user(user_id)
             if not connections:
-                raise GoogleConnectionNotFoundError(
-                    "none",
-                    details={
-                        "message": f"No Google connection found for user '{user_id}'",
-                        "user_id": user_id,
-                    },
+                # Keep revoked rows out of normal selection, but distinguish a
+                # revoked account from a user who has never connected.
+                historical = await self._connection_repository.list_by_user(
+                    user_id, include_revoked=True
                 )
-            if len(connections) > 1:
+                if len(historical) == 1:
+                    connection = historical[0]
+                elif len(historical) > 1:
+                    raise GoogleConnectionNotFoundError(
+                        "multiple",
+                        details={
+                            "message": (
+                                f"Multiple Google connections found for user '{user_id}'; "
+                                "please specify google_account_id"
+                            ),
+                            "user_id": user_id,
+                        },
+                    )
+                else:
+                    raise GoogleConnectionNotFoundError(
+                        "none",
+                        details={
+                            "message": f"No Google connection found for user '{user_id}'",
+                            "user_id": user_id,
+                        },
+                    )
+            elif len(connections) > 1:
                 raise GoogleConnectionNotFoundError(
                     "multiple",
                     details={
@@ -164,7 +183,8 @@ class TokenManager:
                         "user_id": user_id,
                     },
                 )
-            connection = connections[0]
+            else:
+                connection = connections[0]
 
         if connection is None:
             raise GoogleConnectionNotFoundError(
