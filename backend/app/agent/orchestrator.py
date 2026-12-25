@@ -454,14 +454,14 @@ class AgentOrchestrator:
                             tool_executions.append(summary)
                             messages.append(tool_response)
 
-            # Repeated identical tool calls cannot make progress. Force the
-            # next LLM request into synthesis instead of spending the remaining
-            # iteration budget asking the model to retry the same operation.
-            if any(
-                summary.error == "Duplicate tool call skipped"
-                for summary in tool_executions
-            ):
-                force_synthesis_next_iteration = True
+                # Repeated identical tool calls cannot make progress. Force
+                # the next LLM request into synthesis instead of spending the
+                # remaining iteration budget retrying the same operation.
+                if any(
+                    summary.error == "Duplicate tool call skipped"
+                    for summary in tool_executions
+                ):
+                    force_synthesis_next_iteration = True
 
             if time.monotonic() >= execution_deadline:
                 raise AgentExecutionError(
