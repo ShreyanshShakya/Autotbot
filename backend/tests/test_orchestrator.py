@@ -2169,3 +2169,155 @@ class TestExecutionTimeouts:
         assert len(result.tool_executions) == 1
         assert result.tool_executions[0].success is False
         assert "TimeoutError" in (result.tool_executions[0].error or "")
+
+
+class TestBoundedConcurrentToolExecution:
+    @pytest.mark.asyncio
+    async def test_opted_in_reads_overlap_with_cap_and_keep_call_order(
+        self, mock_llm_client: AsyncMock
+    ) -> None:
+        class ConcurrentReadTool(BaseTool):
+            def __init__(self) -> None:
+                self.active = 0
+                self.max_active = 0
+
+            @property
+            def name(self) -> str:
+                return "concurrent_read"
+
+            @property
+            def description(self) -> str:
+                return "A stateless concurrent read test tool"
+
+            @property
+            def supports_concurrent_execution(self) -> bool:
+                return True
+
+            def get_schema(self) -> ToolSchema:
+                return ToolSchema(name=self.name, description=self.description, arguments={
+                    "value": __import__("app.tools.base", fromlist=["ToolArgumentSchema"]).ToolArgumentSchema(
+                        type="integer", description="Result value", required=True
+                    )
+                })
+
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+                self.active += 1
+                self.max_active = max(self.max_active, self.active)
+                try:
+                    await asyncio.sleep(0.04 if arguments["value"] == 1 else 0.005)
+                    return ToolResult(success=True, data={"value": arguments["value"]})
+                finally:
+                    self.active -= 1
+
+        tool = ConcurrentReadTool()
+        registry = ToolRegistry()
+        registry.register(tool)
+        settings = Settings(
+            openrouter_api_key="test-key",
+            openrouter_model="test-model",
+            max_concurrent_tool_executions=2,
+        )
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(
+                tool_calls=[
+                    {"id": "first", "type": "function", "function": {
+                        "name": "concurrent_read", "arguments": '{"value": 1}'
+                    }},
+                    {"id": "second", "type": "function", "function": {
+                        "name": "concurrent_read", "arguments": '{"value": 2}'
+                    }},
+                    {"id": "third", "type": "function", "function": {
+                        "name": "concurrent_read", "arguments": '{"value": 3}'
+                    }},
+                ],
+                finish_reason="tool_calls",
+            ),
+            LLMResponse(content="done", finish_reason="stop"),
+        ]
+        result = await AgentOrchestrator(
+            llm_client=mock_llm_client, registry=registry, settings=settings
+        ).execute("Run independent reads")
+
+        assert result.status == ExecutionStatus.COMPLETED
+        assert tool.max_active == 2
+        assert [item.arguments["value"] for item in result.tool_executions] == [1, 2, 3]
+        tool_messages = [
+            item for item in result.conversation_history if item.get("role") == "tool"
+        ]
+        assert [item["tool_call_id"] for item in tool_messages] == [
+            "first", "second", "third"
+        ]
+
+    @pytest.mark.asyncio
+    async def test_non_opted_in_reads_remain_sequential(
+        self, mock_llm_client: AsyncMock
+    ) -> None:
+        class SequentialReadTool(BaseTool):
+            def __init__(self) -> None:
+                self.active = 0
+                self.max_active = 0
+
+            @property
+            def name(self) -> str:
+                return "sequential_read"
+
+            @property
+            def description(self) -> str:
+                return "A sequential read test tool"
+
+            def get_schema(self) -> ToolSchema:
+                return ToolSchema(name=self.name, description=self.description, arguments={})
+
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+                self.active += 1
+                self.max_active = max(self.max_active, self.active)
+                try:
+                    await asyncio.sleep(0.005)
+                    return ToolResult(success=True, data={"ok": True})
+                finally:
+                    self.active -= 1
+
+        tool = SequentialReadTool()
+        registry = ToolRegistry()
+        registry.register(tool)
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(tool_calls=[
+                {"id": "one", "type": "function", "function": {
+                    "name": "sequential_read", "arguments": "{}"
+                }},
+                {"id": "two", "type": "function", "function": {
+                    "name": "sequential_read", "arguments": "{}"
+                }},
+            ], finish_reason="tool_calls"),
+            LLMResponse(content="done", finish_reason="stop"),
+        ]
+        result = await AgentOrchestrator(
+            llm_client=mock_llm_client, registry=registry
+        ).execute("Run sequential reads")
+        assert result.status == ExecutionStatus.COMPLETED
+        assert tool.max_active == 1
+
+    def test_concurrency_setting_is_bounded(self) -> None:
+        assert Settings().max_concurrent_tool_executions == 4
+        with pytest.raises(ValueError):
+            Settings(max_concurrent_tool_executions=0)
+        with pytest.raises(ValueError):
+            Settings(max_concurrent_tool_executions=17)
+
+    def test_base_tool_defaults_to_sequential(self) -> None:
+        class DefaultReadTool(BaseTool):
+            @property
+            def name(self) -> str:
+                return "default_read"
+
+            @property
+            def description(self) -> str:
+                return "Default sequential tool"
+
+            def get_schema(self) -> ToolSchema:
+                return ToolSchema(name=self.name, description=self.description, arguments={})
+
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+                return ToolResult(success=True)
+
+        assert DefaultReadTool().supports_concurrent_execution is False
