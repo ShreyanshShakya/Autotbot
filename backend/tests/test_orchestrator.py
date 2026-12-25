@@ -2268,7 +2268,11 @@ class TestBoundedConcurrentToolExecution:
                 return "A sequential read test tool"
 
             def get_schema(self) -> ToolSchema:
-                return ToolSchema(name=self.name, description=self.description, arguments={})
+                return ToolSchema(name=self.name, description=self.description, arguments={
+                    "value": ToolArgumentSchema(
+                        type="integer", description="Unique call value", required=True
+                    )
+                })
 
             async def execute(self, arguments: dict[str, Any]) -> ToolResult:
                 self.active += 1
