@@ -12,7 +12,9 @@ from app.agent.models import ExecutionStatus
 from app.agent.orchestrator import AgentOrchestrator
 from app.core.config import Settings
 from app.core.exceptions import ConfigurationError, ConfirmedNoSideEffectError
-from app.tools.base import BaseTool, ToolApproval, ToolPermission, ToolResult, ToolSchema
+from app.tools.base import (
+    BaseTool, ToolApproval, ToolArgumentSchema, ToolPermission, ToolResult, ToolSchema
+)
 from app.tools.mock_tools import CalculatorTool, CreateNoteTool, SystemInfoTool
 from app.tools.registry import ToolRegistry
 
@@ -2195,7 +2197,7 @@ class TestBoundedConcurrentToolExecution:
 
             def get_schema(self) -> ToolSchema:
                 return ToolSchema(name=self.name, description=self.description, arguments={
-                    "value": __import__("app.tools.base", fromlist=["ToolArgumentSchema"]).ToolArgumentSchema(
+                    "value": ToolArgumentSchema(
                         type="integer", description="Result value", required=True
                     )
                 })
@@ -2283,10 +2285,10 @@ class TestBoundedConcurrentToolExecution:
         mock_llm_client.chat_completion.side_effect = [
             LLMResponse(tool_calls=[
                 {"id": "one", "type": "function", "function": {
-                    "name": "sequential_read", "arguments": "{}"
+                    "name": "sequential_read", "arguments": '{"value": 1}'
                 }},
                 {"id": "two", "type": "function", "function": {
-                    "name": "sequential_read", "arguments": "{}"
+                    "name": "sequential_read", "arguments": '{"value": 2}'
                 }},
             ], finish_reason="tool_calls"),
             LLMResponse(content="done", finish_reason="stop"),
