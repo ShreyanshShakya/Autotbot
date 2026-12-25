@@ -11,6 +11,7 @@ from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 from pydantic import BaseModel
 
 from app.core.config import Settings, get_settings
+from app.agent.trace_context import execution_trace_id
 from app.core.http_client import make_async_client
 from app.core.exceptions import ConfigurationError, LLMError
 from app.tools.registry import get_registry
@@ -183,6 +184,7 @@ class LLMClient:
                         "LLM request attempt completed",
                         extra={
                             "request_id": request_id,
+                            "execution_id": execution_trace_id.get(),
                             "operation": "chat_completion",
                             "attempt": attempt + 1,
                             "outcome": outcome,
