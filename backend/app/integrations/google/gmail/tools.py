@@ -469,14 +469,11 @@ class GetEmailThreadTool(BaseTool):
             required_scopes=("https://www.googleapis.com/auth/gmail.readonly",),
         )
         try:
-            # Fetch only thread/message metadata first. The full MIME payloads
-            # are requested individually only for the bounded recent subset.
+            # Fetch only message identifiers for the thread. The full MIME
+            # payloads are requested individually only for the bounded recent subset.
             response = await client.get(
                 f"/gmail/v1/users/me/threads/{quote(thread_id, safe='')}",
-                params={
-                    "format": "metadata",
-                    "metadataHeaders": ["From", "To", "Cc", "Subject", "Date"],
-                },
+                params={"format": "minimal"},
             )
             if response.status_code == 404:
                 return ToolResult(
