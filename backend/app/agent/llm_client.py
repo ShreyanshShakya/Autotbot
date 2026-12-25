@@ -61,7 +61,9 @@ class LLMClient:
 
     def _get_http_client(self) -> httpx.AsyncClient:
         if self._http_client is None:
-            self._http_client = make_async_client(timeout=60.0)
+            self._http_client = make_async_client(
+                timeout=float(self._settings.llm_request_timeout_seconds)
+            )
         return self._http_client
 
     async def close(self) -> None:
