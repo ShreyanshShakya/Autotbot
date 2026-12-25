@@ -56,6 +56,7 @@ class LLMClient:
                 api_key=self._settings.openrouter_api_key,
                 base_url=self._settings.openrouter_base_url,
                 http_client=self._get_http_client(),
+                max_retries=0,
             )
         return self._client
 
