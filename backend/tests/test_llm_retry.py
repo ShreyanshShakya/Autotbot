@@ -44,7 +44,7 @@ class _FakeCompletions:
     async def create(self, **_kwargs: object) -> object:
         self.calls += 1
         outcome = self.outcomes.pop(0)
-        if isinstance(outcome, Exception):
+        if isinstance(outcome, BaseException):
             raise outcome
         return outcome
 
