@@ -49,6 +49,12 @@ class Settings(BaseSettings):
         ge=256,
         description="Maximum UTF-8 bytes for a serialized tool result",
     )
+    max_concurrent_tool_executions: int = Field(
+        default=4,
+        ge=1,
+        le=16,
+        description="Maximum concurrent executions in an explicitly opted-in read-only tool batch",
+    )
 
     llm_request_timeout_seconds: int = Field(
         default=60,
