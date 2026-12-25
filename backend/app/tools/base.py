@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from abc import ABC, abstractmethod
 from enum import StrEnum
 from typing import Any
@@ -288,3 +289,265 @@ class BaseTool(ABC):
                 },
             },
         }
+
+
+def _json_serialized_bytes(value: Any) -> int:
+    """Return the UTF-8 byte size of a value serialized with project conventions."""
+    return len(
+        json.dumps(
+            value,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+    )
+
+
+def _truncate_string_to_bytes(s: str, max_bytes: int) -> str:
+    """Truncate a string at character boundary to fit within max UTF-8 bytes, appending '...'."""
+    ellipsis = "..."
+    ellipsis_bytes = len(ellipsis.encode("utf-8"))
+    if max_bytes <= ellipsis_bytes:
+        return ellipsis[:max_bytes]
+
+    budget = max_bytes - ellipsis_bytes
+    encoded = s.encode("utf-8")
+    if len(encoded) <= budget:
+        return s
+
+    result_bytes = b""
+    result_chars: list[str] = []
+    for ch in s:
+        ch_bytes = ch.encode("utf-8")
+        if len(result_bytes) + len(ch_bytes) > budget:
+            break
+        result_bytes += ch_bytes
+        result_chars.append(ch)
+
+    return "".join(result_chars) + ellipsis
+
+
+def _truncate_recursive(value: Any, max_bytes: int) -> Any:
+    """Recursively truncate a value to fit within max_bytes when serialized."""
+    if max_bytes <= 2:
+        return None
+
+    if isinstance(value, str):
+        return _truncate_string_to_bytes(value, max_bytes)
+    elif isinstance(value, bool):
+        return value
+    elif isinstance(value, (int, float)):
+        return value
+    elif value is None:
+        return value
+    elif isinstance(value, list):
+        return _truncate_list(value, max_bytes)
+    elif isinstance(value, dict):
+        return _truncate_dict(value, max_bytes)
+    else:
+        return str(value)
+
+
+def _truncate_list(items: list, max_bytes: int) -> list:
+    """Truncate a list by element count to fit within max_bytes when serialized.
+
+    No metadata objects are inserted into array elements, preserving element schema.
+    """
+    items_budget = max_bytes - 2  # Reserve "[]"
+    if items_budget <= 0:
+        return []
+
+    result = []
+    used = 0
+
+    for i, item in enumerate(items):
+        separator_bytes = 1 if i > 0 else 0
+        item_bytes = _json_serialized_bytes(item)
+
+        if used + separator_bytes + item_bytes > items_budget:
+            break
+
+        result.append(item)
+        used += separator_bytes + item_bytes
+
+    return result
+
+
+def _truncate_dict(mapping: dict, max_bytes: int) -> dict:
+    """Truncate a dict by key-value pair count to fit within max_bytes when serialized."""
+    items_budget = max_bytes - 2  # Reserve "{}"
+    if items_budget <= 0:
+        return {}
+
+    result = {}
+    used = 0
+
+    for key, val in mapping.items():
+        key_bytes = _json_serialized_bytes(key)
+        val_bytes = _json_serialized_bytes(val)
+        separator_bytes = 1 if result else 0
+        entry_bytes = key_bytes + 1 + val_bytes + separator_bytes  # +1 for colon
+
+        if used + entry_bytes > items_budget:
+            # If this is the first entry and its value is too large,
+            # truncate the value to fit within the remaining budget.
+            if not result:
+                remaining = items_budget - key_bytes - 1  # -1 for colon
+                if remaining > 0:
+                    truncated_val = _truncate_recursive(val, remaining)
+                    result[key] = truncated_val
+            break
+
+        result[key] = val
+        used += entry_bytes
+
+    return result
+
+
+def truncate_tool_result_data(
+    data: Any,
+    max_bytes: int,
+    *,
+    success: bool = True,
+    error: str | None = None,
+) -> tuple[Any, str | None, bool]:
+    """Truncate tool result data and/or error so the complete serialized tool response fits within max_bytes.
+
+    The complete tool response is:
+        {"success":<bool>,"data":<data>,"error":<str|null>}
+
+    When truncation occurs, data is replaced with:
+        {"truncated":true,"original_size_bytes":<int>,"data":<truncated>}
+
+    The error string is truncated at character boundary with "..." appended.
+
+    Args:
+        data: The tool result data to potentially truncate.
+        max_bytes: Maximum UTF-8 bytes for the complete serialized tool response.
+        success: The success status of the tool result (for overhead calculation).
+        error: The error message of the tool result (for overhead calculation).
+
+    Returns:
+        A tuple of (truncated_data, truncated_error, was_truncated).
+
+    Raises:
+        TypeError or ValueError: If data is not JSON-serializable. These are not caught
+            here so that existing serialization-error recovery semantics apply.
+    """
+    # Verify data is JSON-serializable using project conventions.
+    # This raises TypeError/ValueError for non-serializable data, which propagates
+    # to the caller's existing error handling (not treated as an oversized result).
+    json.dumps(
+        data,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+
+    original_bytes = _json_serialized_bytes(data)
+
+    # Truncate oversized error string first.
+    truncated_error = error
+    error_was_truncated = False
+    error_budget = 0  # Initialize for potential use in retry loop
+    if error is not None:
+        error_bytes = _json_serialized_bytes(error)
+        # Compute response size with error truncated to nothing to see if error alone is the problem.
+        response_with_empty_error = {
+            "success": success,
+            "data": data,
+            "error": "",
+        }
+        base_overhead = _json_serialized_bytes(response_with_empty_error)
+        # Account for error key and quoting: "error":"<value>"
+        error_field_overhead = len('"error":') + 2  # key + quotes around value
+        if base_overhead + error_field_overhead + error_bytes > max_bytes:
+            # Error alone is too large; truncate it.
+            error_budget = max_bytes - base_overhead - error_field_overhead
+            if error_budget < 1:
+                truncated_error = ""
+                error_was_truncated = True
+            else:
+                truncated_error = _truncate_string_to_bytes(error, error_budget)
+                error_was_truncated = True
+
+    # Check if the complete response already fits (with possibly truncated error).
+    response = {"success": success, "data": data, "error": truncated_error}
+    if _json_serialized_bytes(response) <= max_bytes and not error_was_truncated:
+        return data, None, False
+
+    # Compute overhead for everything except the data value
+    template = json.dumps(
+        {"success": success, "data": "__PLACEHOLDER__", "error": truncated_error},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    overhead = len(template.encode("utf-8")) - len("__PLACEHOLDER__".encode("utf-8"))
+
+    data_budget = max_bytes - overhead
+
+    # Account for truncation metadata wrapper overhead
+    # Wrapped data: {"truncated":true,"original_size_bytes":N,"data":<truncated>}
+    original_size_str = str(original_bytes)
+    metadata_template = json.dumps(
+        {"truncated": True, "original_size_bytes": int(original_size_str), "data": "__DATA__"},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    metadata_overhead = len(metadata_template.encode("utf-8")) - len("__DATA__".encode("utf-8"))
+
+    actual_data_budget = max(0, data_budget - metadata_overhead)
+
+    if actual_data_budget < 1:
+        # Even the metadata wrapper doesn't fit - use minimal fallback.
+        # Truncate the error to fit within the remaining budget.
+        remaining = max_bytes - len(
+            json.dumps(
+                {
+                    "success": success,
+                    "data": {"truncated": True, "error": "result_too_large"},
+                    "error": "",
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            ).encode("utf-8")
+        )
+        truncated_error = (
+            _truncate_string_to_bytes(error, remaining) if error is not None else None
+        )
+        return {"truncated": True, "error": "result_too_large"}, truncated_error, True
+
+    truncated_data = _truncate_recursive(data, actual_data_budget)
+
+    # Wrap with truncation metadata
+    wrapped_data = {
+        "truncated": True,
+        "original_size_bytes": original_bytes,
+        "data": truncated_data,
+    }
+
+    # Final verification that the complete response fits
+    final_response = {"success": success, "data": wrapped_data, "error": truncated_error}
+    if _json_serialized_bytes(final_response) > max_bytes:
+        # Still too big - iteratively reduce both data and error budgets
+        for _ in range(10):
+            actual_data_budget = max(1, actual_data_budget // 2)
+            truncated_data = _truncate_recursive(data, actual_data_budget)
+            # Also reduce error budget to make room
+            error_budget = max(1, error_budget // 2)
+            truncated_error = _truncate_string_to_bytes(error, error_budget)
+            wrapped_data = {
+                "truncated": True,
+                "original_size_bytes": original_bytes,
+                "data": truncated_data,
+            }
+            final_response = {"success": success, "data": wrapped_data, "error": truncated_error}
+            if _json_serialized_bytes(final_response) <= max_bytes:
+                return wrapped_data, truncated_error, True
+        # Fallback: minimal response with minimal error
+        return {"truncated": True, "error": "result_too_large"}, "", True
+
+    return wrapped_data, truncated_error, True

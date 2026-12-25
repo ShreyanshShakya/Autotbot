@@ -19,10 +19,11 @@ from app.approval.service import ApprovalService
 from app.core.config import Settings, get_settings
 from app.core.exceptions import (
     ConfigurationError,
+    ConfirmedNoSideEffectError,
     LLMError,
     ToolNotFoundError,
 )
-from app.tools.base import ToolApproval, ToolPermission, ToolResult
+from app.tools.base import ToolApproval, ToolPermission, ToolResult, truncate_tool_result_data
 from app.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -394,11 +395,41 @@ class AgentOrchestrator:
                         executed_signatures.add(signature)
                         try:
                             tool_result = await processed.tool.execute(processed.arguments)
+                        except ConfirmedNoSideEffectError as e:
+                            # Confirmed pre-execution failure: no side effect
+                            # occurred, so this is a terminal FAILED outcome,
+                            # not an ambiguous outcome requiring reconciliation.
+                            logger.warning(
+                                "Confirmed no-side-effect failure for '%s': %s",
+                                processed.tool_name,
+                                e,
+                            )
+                            tool_result = ToolResult(
+                                success=False,
+                                error=str(e),
+                                confirmed_no_side_effect=True,
+                            )
                         except Exception as e:
                             logger.exception(f"Tool execution failed for '{processed.tool_name}'")
                             tool_result = ToolResult(
                                 success=False,
                                 error=f"Tool execution failed: {type(e).__name__}",
+                            )
+
+                        # Apply universal tool-result size limit before storing
+                        # or serializing. Tool arguments are never modified.
+                        truncated_data, truncated_error, _was_truncated = truncate_tool_result_data(
+                            tool_result.data,
+                            self._settings.max_tool_result_size_bytes,
+                            success=tool_result.success,
+                            error=tool_result.error,
+                        )
+                        if _was_truncated or truncated_error is not None:
+                            tool_result = ToolResult(
+                                success=tool_result.success,
+                                data=truncated_data,
+                                error=truncated_error,
+                                confirmed_no_side_effect=tool_result.confirmed_no_side_effect,
                             )
 
                         tool_executions.append(
@@ -421,7 +452,8 @@ class AgentOrchestrator:
                                     "success": tool_result.success,
                                     "data": tool_result.data,
                                     "error": tool_result.error,
-                                }
+                                },
+                                separators=(",", ":"),
                             ),
                         )
                         messages.append(tool_response)

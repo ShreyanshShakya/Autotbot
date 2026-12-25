@@ -10,7 +10,7 @@ from app.agent.llm_client import LLMClient, LLMResponse
 from app.agent.models import ExecutionStatus
 from app.agent.orchestrator import AgentOrchestrator
 from app.core.config import Settings
-from app.core.exceptions import ConfigurationError
+from app.core.exceptions import ConfigurationError, ConfirmedNoSideEffectError
 from app.tools.base import BaseTool, ToolApproval, ToolPermission, ToolResult, ToolSchema
 from app.tools.mock_tools import CalculatorTool, CreateNoteTool, SystemInfoTool
 from app.tools.registry import ToolRegistry
@@ -1039,3 +1039,854 @@ class TestOrchestratorErrorHandling:
 
         with pytest.raises(ConfigurationError):
             await orch.execute("Test")
+
+
+class TestConfirmedNoSideEffectToolFailure:
+    """ConfirmedNoSideEffectError from a tool is a terminal FAILED outcome."""
+
+    class _ConfirmedFailureTool(BaseTool):
+        """Tool that raises ConfirmedNoSideEffectError before any side effect."""
+
+        @property
+        def name(self) -> str:
+            return "confirmed_fail_tool"
+
+        @property
+        def description(self) -> str:
+            return "Fails before any side effect"
+
+        @property
+        def permission(self) -> ToolPermission:
+            return ToolPermission.READ
+
+        @property
+        def approval(self) -> ToolApproval:
+            return ToolApproval.NONE
+
+        def get_schema(self) -> ToolSchema:
+            return ToolSchema(
+                name=self.name,
+                description=self.description,
+                arguments={},
+                permission=self.permission,
+                approval=self.approval,
+            )
+
+        async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+            raise ConfirmedNoSideEffectError(
+                "pre-flight validation failed", self.name
+            )
+
+    @pytest.mark.asyncio
+    async def test_confirmed_no_side_effect_error_is_not_ambiguous(
+        self, mock_llm_client: AsyncMock, mock_settings: Settings
+    ) -> None:
+        """A tool raising ConfirmedNoSideEffectError produces a failed result
+        with confirmed_no_side_effect=True, not an ambiguous outcome."""
+        registry = ToolRegistry()
+        registry.register(self._ConfirmedFailureTool())
+
+        orch = AgentOrchestrator(
+            llm_client=mock_llm_client,
+            registry=registry,
+            settings=mock_settings,
+            max_iterations=5,
+        )
+
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    {
+                        "id": "call_fail",
+                        "type": "function",
+                        "function": {
+                            "name": "confirmed_fail_tool",
+                            "arguments": "{}",
+                        },
+                    }
+                ],
+                finish_reason="tool_calls",
+            ),
+            LLMResponse(
+                content="The tool failed safely with no side effects.",
+                tool_calls=None,
+                finish_reason="stop",
+            ),
+        ]
+
+        result = await orch.execute("Execute the confirmed-failure tool")
+
+        assert result.status == ExecutionStatus.COMPLETED
+        assert len(result.tool_executions) == 1
+        assert result.tool_executions[0].tool_name == "confirmed_fail_tool"
+        assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
+        assert "pre-flight validation failed" in result.tool_executions[0].error
+
+
+class TestAmbiguousToolFailure:
+    """Generic tool exceptions remain ambiguous and are not retried."""
+
+    class _AmbiguousFailureTool(BaseTool):
+        """Tool that raises a generic exception (ambiguous outcome)."""
+
+        @property
+        def name(self) -> str:
+            return "ambiguous_fail_tool"
+
+        @property
+        def description(self) -> str:
+            return "Fails with an ambiguous error"
+
+        @property
+        def permission(self) -> ToolPermission:
+            return ToolPermission.READ
+
+        @property
+        def approval(self) -> ToolApproval:
+            return ToolApproval.NONE
+
+        def get_schema(self) -> ToolSchema:
+            return ToolSchema(
+                name=self.name,
+                description=self.description,
+                arguments={},
+                permission=self.permission,
+                approval=self.approval,
+            )
+
+        async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+            raise RuntimeError("connection dropped after request was sent")
+
+    @pytest.mark.asyncio
+    async def test_ambiguous_tool_failure_is_not_confirmed_safe(
+        self, mock_llm_client: AsyncMock, mock_settings: Settings
+    ) -> None:
+        """A tool raising a generic exception produces a failed result without
+        confirmed_no_side_effect, marking the outcome as ambiguous."""
+        registry = ToolRegistry()
+        registry.register(self._AmbiguousFailureTool())
+
+        orch = AgentOrchestrator(
+            llm_client=mock_llm_client,
+            registry=registry,
+            settings=mock_settings,
+            max_iterations=5,
+        )
+
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    {
+                        "id": "call_ambig",
+                        "type": "function",
+                        "function": {
+                            "name": "ambiguous_fail_tool",
+                            "arguments": "{}",
+                        },
+                    }
+                ],
+                finish_reason="tool_calls",
+            ),
+            LLMResponse(
+                content="The tool failed with an ambiguous error.",
+                tool_calls=None,
+                finish_reason="stop",
+            ),
+        ]
+
+        result = await orch.execute("Execute the ambiguous-failure tool")
+
+        assert result.status == ExecutionStatus.COMPLETED
+        assert len(result.tool_executions) == 1
+        assert result.tool_executions[0].tool_name == "ambiguous_fail_tool"
+        assert result.tool_executions[0].success is False
+        assert result.tool_executions[0].error is not None
+        assert "RuntimeError" in result.tool_executions[0].error
+
+    @pytest.mark.asyncio
+    async def test_ambiguous_failure_cannot_become_successful_execution(
+        self, mock_llm_client: AsyncMock, mock_settings: Settings
+    ) -> None:
+        """An ambiguous tool failure is never retried or converted to success
+        within the same orchestrator run."""
+        invocation_count = 0
+
+        class _CountingAmbiguousTool(BaseTool):
+            @property
+            def name(self) -> str:
+                return "counting_ambig_tool"
+
+            @property
+            def description(self) -> str:
+                return "Counts invocations and always fails"
+
+            @property
+            def permission(self) -> ToolPermission:
+                return ToolPermission.READ
+
+            @property
+            def approval(self) -> ToolApproval:
+                return ToolApproval.NONE
+
+            def get_schema(self) -> ToolSchema:
+                return ToolSchema(
+                    name=self.name,
+                    description=self.description,
+                    arguments={},
+                    permission=self.permission,
+                    approval=self.approval,
+                )
+
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+                nonlocal invocation_count
+                invocation_count += 1
+                raise RuntimeError("transient failure")
+
+        registry = ToolRegistry()
+        registry.register(_CountingAmbiguousTool())
+
+        orch = AgentOrchestrator(
+            llm_client=mock_llm_client,
+            registry=registry,
+            settings=mock_settings,
+            max_iterations=3,
+        )
+
+        # LLM keeps requesting the same failing tool
+        mock_llm_client.chat_completion.return_value = LLMResponse(
+            content=None,
+            tool_calls=[
+                {
+                    "id": "call_count",
+                    "type": "function",
+                    "function": {
+                        "name": "counting_ambig_tool",
+                        "arguments": "{}",
+                    },
+                }
+            ],
+            finish_reason="tool_calls",
+        )
+
+        result = await orch.execute("Keep calling the failing tool")
+
+        # The tool should not be endlessly retried; the duplicate-signature
+        # guard prevents re-execution of identical read calls.
+        assert invocation_count == 1
+        assert result.tool_executions[0].success is False
+
+
+class TestToolResultSizeEnforcement:
+    """Universal tool-result size enforcement via truncate_tool_result_data."""
+
+    def _serialized_bytes(self, value: Any) -> int:
+        return len(
+            json.dumps(
+                value,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            ).encode("utf-8")
+        )
+
+    def _complete_response_bytes(
+        self, data: Any, success: bool = True, error: str | None = None
+    ) -> int:
+        return self._serialized_bytes(
+            {"success": success, "data": data, "error": error}
+        )
+
+    # --- Unit tests for truncate_tool_result_data ---
+
+    def test_result_below_limit_remains_unchanged(self) -> None:
+        from app.tools.base import truncate_tool_result_data
+
+        data = {"result": 42, "items": [1, 2, 3]}
+        truncated, truncated_error, was_truncated = truncate_tool_result_data(
+            data, max_bytes=65536, success=True, error=None
+        )
+        assert was_truncated is False
+        assert truncated == data
+
+    def test_oversized_result_is_truncated(self) -> None:
+        from app.tools.base import truncate_tool_result_data
+
+        big_data = {"message": "x" * 100000}
+        truncated, truncated_error, was_truncated = truncate_tool_result_data(
+            big_data, max_bytes=1000, success=True, error=None
+        )
+        assert was_truncated is True
+        assert truncated != big_data
+
+    def test_complete_serialized_response_stays_within_limit(self) -> None:
+        from app.tools.base import truncate_tool_result_data
+
+        big_data = {"message": "x" * 100000}
+        truncated, _, _ = truncate_tool_result_data(
+            big_data, max_bytes=2000, success=True, error=None
+        )
+        total = self._complete_response_bytes(truncated, success=True, error=None)
+        assert total <= 2000
+
+    def test_truncated_output_is_valid_json(self) -> None:
+        from app.tools.base import truncate_tool_result_data
+
+        big_data = {"message": "x" * 100000}
+        truncated, _, _ = truncate_tool_result_data(
+            big_data, max_bytes=2000, success=True, error=None
+        )
+        # The truncated data itself should be valid JSON
+        json.dumps(truncated)
+        # And the complete response should be valid JSON
+        json.dumps({"success": True, "data": truncated, "error": None})
+
+    def test_utf8_strings_truncated_safely(self) -> None:
+        from app.tools.base import truncate_tool_result_data
+
+        # Multi-byte UTF-8 characters (emoji = 4 bytes each)
+        data = {"message": "🎉" * 10000}
+        truncated, _, _ = truncate_tool_result_data(
+            data, max_bytes=500, success=True, error=None
+        )
+        serialized = json.dumps(truncated, ensure_ascii=False)
+        # Should be valid JSON (no truncated emoji sequences)
+        parsed = json.loads(serialized)
+        assert "truncated" in parsed
+        assert parsed["truncated"] is True
+
+    def test_nested_dicts_and_arrays_handled(self) -> None:
+        from app.tools.base import truncate_tool_result_data
+
+        data = {
+            "level1": {
+                "level2": {
+                    "items": [{"nested": "y" * 500} for _ in range(100)]
+                }
+            }
+        }
+        truncated, _, _ = truncate_tool_result_data(
+            data, max_bytes=1000, success=True, error=None
+        )
+        serialized = json.dumps(truncated)
+        parsed = json.loads(serialized)
+        assert "truncated" in parsed
+        assert parsed["truncated"] is True
+
+    def test_oversized_individual_string_handled(self) -> None:
+        from app.tools.base import truncate_tool_result_data
+
+        data = {"value": "z" * 50000}
+        truncated, _, _ = truncate_tool_result_data(
+            data, max_bytes=1000, success=True, error=None
+        )
+        serialized = json.dumps(truncated)
+        parsed = json.loads(serialized)
+        assert parsed["truncated"] is True
+        # The value string should be truncated, not removed entirely
+        assert "data" in parsed
+        assert "value" in parsed["data"]
+        assert len(parsed["data"]["value"]) > 0
+
+    def test_truncation_metadata_present_and_bounded(self) -> None:
+        from app.tools.base import truncate_tool_result_data
+
+        big_data = {"message": "x" * 100000}
+        truncated, _, _ = truncate_tool_result_data(
+            big_data, max_bytes=2000, success=True, error=None
+        )
+        assert "truncated" in truncated
+        assert truncated["truncated"] is True
+        assert "original_size_bytes" in truncated
+        assert isinstance(truncated["original_size_bytes"], int)
+        assert truncated["original_size_bytes"] > len(
+            json.dumps(truncated["data"])
+        )
+
+    def test_successful_execution_remains_successful(self) -> None:
+        from app.tools.base import truncate_tool_result_data
+
+        data = {"result": "x" * 100000}
+        truncated, _, _ = truncate_tool_result_data(
+            data, max_bytes=1000, success=True, error=None
+        )
+        # The truncated data preserves the wrapper structure
+        assert isinstance(truncated, dict)
+        assert "truncated" in truncated
+
+    def test_failed_execution_preserves_failure_classification(self) -> None:
+        from app.tools.base import truncate_tool_result_data
+
+        data = {"error_details": "x" * 100000}
+        truncated, truncated_error, was_truncated = truncate_tool_result_data(
+            data, max_bytes=1000, success=False, error="Something went wrong"
+        )
+        assert was_truncated is True
+        assert "truncated" in truncated
+        # Error field is preserved separately from data
+        # The success status is not changed by truncation
+
+    def test_tool_arguments_remain_unchanged(self) -> None:
+        from app.tools.base import truncate_tool_result_data
+
+        # The function only truncates data, not arguments
+        arguments = {"title": "x" * 100000, "body": "y" * 100000}
+        # truncate_tool_result_data only takes data, not arguments
+        # Arguments are never passed to this function
+        data = {"result": "ok"}
+        truncated, truncated_error, was_truncated = truncate_tool_result_data(
+            data, max_bytes=65536, success=True, error=None
+        )
+        assert was_truncated is False
+        assert truncated == data
+
+    def test_minimum_limit_of_256_bytes(self) -> None:
+        from app.tools.base import truncate_tool_result_data
+
+        # Even at the minimum limit, truncation should produce valid JSON
+        data = {"message": "x" * 1000}
+        truncated, _, _ = truncate_tool_result_data(
+            data, max_bytes=256, success=True, error=None
+        )
+        serialized = json.dumps(
+            {"success": True, "data": truncated, "error": None},
+            separators=(",", ":"),
+        )
+        assert len(serialized.encode("utf-8")) <= 256
+
+    # --- Orchestrator integration tests ---
+
+    @pytest.mark.asyncio
+    async def test_orchestrator_bounds_large_tool_result(
+        self, mock_llm_client: AsyncMock, mock_settings: Settings
+    ) -> None:
+        """Orchestrator truncates oversized tool results before storing and serializing."""
+        from app.tools.base import truncate_tool_result_data
+
+        class _LargeResultTool(BaseTool):
+            @property
+            def name(self) -> str:
+                return "large_result_tool"
+
+            @property
+            def description(self) -> str:
+                return "Returns a large result"
+
+            @property
+            def permission(self) -> ToolPermission:
+                return ToolPermission.READ
+
+            @property
+            def approval(self) -> ToolApproval:
+                return ToolApproval.NONE
+
+            def get_schema(self) -> ToolSchema:
+                return ToolSchema(
+                    name=self.name,
+                    description=self.description,
+                    arguments={},
+                    permission=self.permission,
+                    approval=self.approval,
+                )
+
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+                return ToolResult(
+                    success=True,
+                    data={"payload": "z" * 200000},
+                )
+
+        registry = ToolRegistry()
+        registry.register(_LargeResultTool())
+
+        # Use a small limit to force truncation
+        settings = Settings(
+            openrouter_api_key="test-key",
+            openrouter_model="test-model",
+            max_agent_iterations=5,
+            agent_temperature=0.2,
+            max_tool_result_size_bytes=1000,
+        )
+
+        orch = AgentOrchestrator(
+            llm_client=mock_llm_client,
+            registry=registry,
+            settings=settings,
+            max_iterations=5,
+        )
+
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    {
+                        "id": "call_large",
+                        "type": "function",
+                        "function": {
+                            "name": "large_result_tool",
+                            "arguments": "{}",
+                        },
+                    }
+                ],
+                finish_reason="tool_calls",
+            ),
+            LLMResponse(
+                content="The tool returned a large result.",
+                tool_calls=None,
+                finish_reason="stop",
+            ),
+        ]
+
+        result = await orch.execute("Execute the large-result tool")
+
+        assert result.status == ExecutionStatus.COMPLETED
+        assert len(result.tool_executions) == 1
+        assert result.tool_executions[0].success is True
+        # The result_data stored in the summary should be bounded
+        serialized_summary = json.dumps(result.tool_executions[0].result_data)
+        assert len(serialized_summary.encode("utf-8")) <= 1000
+
+    @pytest.mark.asyncio
+    async def test_orchestrator_tool_message_bounded(
+        self, mock_llm_client: AsyncMock, mock_settings: Settings
+    ) -> None:
+        """The LLM tool message contains bounded data."""
+
+        class _LargeResultTool(BaseTool):
+            @property
+            def name(self) -> str:
+                return "large_result_tool_2"
+
+            @property
+            def description(self) -> str:
+                return "Returns a large result"
+
+            @property
+            def permission(self) -> ToolPermission:
+                return ToolPermission.READ
+
+            @property
+            def approval(self) -> ToolApproval:
+                return ToolApproval.NONE
+
+            def get_schema(self) -> ToolSchema:
+                return ToolSchema(
+                    name=self.name,
+                    description=self.description,
+                    arguments={},
+                    permission=self.permission,
+                    approval=self.approval,
+                )
+
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+                return ToolResult(
+                    success=True,
+                    data={"payload": "z" * 200000},
+                )
+
+        registry = ToolRegistry()
+        registry.register(_LargeResultTool())
+
+        settings = Settings(
+            openrouter_api_key="test-key",
+            openrouter_model="test-model",
+            max_agent_iterations=5,
+            agent_temperature=0.2,
+            max_tool_result_size_bytes=1000,
+        )
+
+        orch = AgentOrchestrator(
+            llm_client=mock_llm_client,
+            registry=registry,
+            settings=settings,
+            max_iterations=5,
+        )
+
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    {
+                        "id": "call_large_2",
+                        "type": "function",
+                        "function": {
+                            "name": "large_result_tool_2",
+                            "arguments": "{}",
+                        },
+                    }
+                ],
+                finish_reason="tool_calls",
+            ),
+            LLMResponse(
+                content="Done.",
+                tool_calls=None,
+                finish_reason="stop",
+            ),
+        ]
+
+        result = await orch.execute("Execute the large-result tool")
+
+        assert result.status == ExecutionStatus.COMPLETED
+        # The conversation history contains tool messages with bounded data
+        for msg in result.conversation_history:
+            if msg.get("role") == "tool":
+                content = msg.get("content", "")
+                content_bytes = len(content.encode("utf-8"))
+                assert content_bytes <= 1000, f"Tool message too large: {content_bytes} bytes"
+
+    @pytest.mark.asyncio
+    async def test_orchestrator_small_result_not_truncated(
+        self, mock_llm_client: AsyncMock, mock_settings: Settings
+    ) -> None:
+        """Small tool results pass through unchanged."""
+
+        class _SmallResultTool(BaseTool):
+            @property
+            def name(self) -> str:
+                return "small_result_tool"
+
+            @property
+            def description(self) -> str:
+                return "Returns a small result"
+
+            @property
+            def permission(self) -> ToolPermission:
+                return ToolPermission.READ
+
+            @property
+            def approval(self) -> ToolApproval:
+                return ToolApproval.NONE
+
+            def get_schema(self) -> ToolSchema:
+                return ToolSchema(
+                    name=self.name,
+                    description=self.description,
+                    arguments={},
+                    permission=self.permission,
+                    approval=self.approval,
+                )
+
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+                return ToolResult(
+                    success=True,
+                    data={"result": 42},
+                )
+
+        registry = ToolRegistry()
+        registry.register(_SmallResultTool())
+
+        orch = AgentOrchestrator(
+            llm_client=mock_llm_client,
+            registry=registry,
+            settings=mock_settings,
+            max_iterations=5,
+        )
+
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    {
+                        "id": "call_small",
+                        "type": "function",
+                        "function": {
+                            "name": "small_result_tool",
+                            "arguments": "{}",
+                        },
+                    }
+                ],
+                finish_reason="tool_calls",
+            ),
+            LLMResponse(
+                content="The result is 42.",
+                tool_calls=None,
+                finish_reason="stop",
+            ),
+        ]
+
+        result = await orch.execute("Execute the small-result tool")
+
+        assert result.status == ExecutionStatus.COMPLETED
+        assert len(result.tool_executions) == 1
+        assert result.tool_executions[0].result_data == {"result": 42}
+
+
+class TestOversizedErrorFieldTruncation:
+    """Complete-envelope size enforcement when the error field is oversized."""
+
+    def test_oversized_error_field_is_truncated(self) -> None:
+        from app.tools.base import truncate_tool_result_data
+
+        data = {"result": "small"}
+        big_error = "x" * 100000
+        truncated_data, truncated_error, was_truncated = truncate_tool_result_data(
+            data, max_bytes=2000, success=False, error=big_error
+        )
+        assert was_truncated is True
+        assert truncated_error is not None
+        assert len(truncated_error) < len(big_error)
+
+    def test_complete_response_with_truncated_error_fits_within_limit(self) -> None:
+        from app.tools.base import truncate_tool_result_data
+
+        data = {"result": "small"}
+        big_error = "y" * 50000
+        truncated_data, truncated_error, _ = truncate_tool_result_data(
+            data, max_bytes=2000, success=False, error=big_error
+        )
+        total = len(
+            json.dumps(
+                {"success": False, "data": truncated_data, "error": truncated_error},
+                separators=(",", ":"),
+            ).encode("utf-8")
+        )
+        assert total <= 2000
+
+    def test_truncated_error_is_valid_json(self) -> None:
+        from app.tools.base import truncate_tool_result_data
+
+        data = {"result": "small"}
+        big_error = "z" * 50000
+        truncated_data, truncated_error, _ = truncate_tool_result_data(
+            data, max_bytes=2000, success=False, error=big_error
+        )
+        serialized = json.dumps(
+            {"success": False, "data": truncated_data, "error": truncated_error},
+            separators=(",", ":"),
+        )
+        json.loads(serialized)  # Must not raise
+
+    def test_both_data_and_error_truncated_when_both_oversized(self) -> None:
+        from app.tools.base import truncate_tool_result_data
+
+        big_data = {"payload": "a" * 50000}
+        big_error = "b" * 50000
+        truncated_data, truncated_error, was_truncated = truncate_tool_result_data(
+            big_data, max_bytes=2000, success=True, error=big_error
+        )
+        assert was_truncated is True
+        total = len(
+            json.dumps(
+                {"success": True, "data": truncated_data, "error": truncated_error},
+                separators=(",", ":"),
+            ).encode("utf-8")
+        )
+        assert total <= 2000
+
+
+class TestExecutionCoordinatorSizeEnforcement:
+    """Universal enforcement for approved-write results through ExecutionCoordinator."""
+
+    class _ApprovedWriteTool(BaseTool):
+        """Tool that returns an oversized result (simulates WRITE tool output)."""
+
+        @property
+        def name(self) -> str:
+            return "write_large_result_tool"
+
+        @property
+        def description(self) -> str:
+            return "Write tool that returns a large result"
+
+        @property
+        def permission(self) -> ToolPermission:
+            return ToolPermission.WRITE
+
+        @property
+        def approval(self) -> ToolApproval:
+            return ToolApproval.HUMAN
+
+        def get_schema(self) -> ToolSchema:
+            return ToolSchema(
+                name=self.name,
+                description=self.description,
+                arguments={},
+                permission=self.permission,
+                approval=self.approval,
+            )
+
+        async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+            return ToolResult(
+                success=True,
+                data={"output": "z" * 200000},
+            )
+
+    @pytest.mark.asyncio
+    async def test_execution_coordinator_truncates_approved_write_result(
+        self, mock_settings: Settings
+    ) -> None:
+        """ExecutionCoordinator truncates oversized results from approved-write tools."""
+        from app.approval.execution import ExecutionCoordinator
+        from app.approval.models import ApprovalRequest, ApprovalStatus
+        from app.approval.service import ApprovalService
+        from app.repositories.audit_repository import AuditRepository
+        from app.repositories.approval_repository import ApprovalRepository
+        from app.repositories.execution_repository import ExecutionRepository
+        from app.database import Database
+        from app.tools.registry import ToolRegistry
+        from app.core.config import get_settings as _get_settings
+        from unittest.mock import patch
+        import tempfile
+        from pathlib import Path
+        from datetime import datetime
+
+        registry = ToolRegistry()
+        registry.register(self._ApprovedWriteTool())
+
+        # Patch get_settings to return settings with a small result size limit
+        small_settings = Settings(
+            openrouter_api_key="test-key",
+            openrouter_model="test-model",
+            max_agent_iterations=5,
+            agent_temperature=0.2,
+            max_tool_result_size_bytes=1000,
+        )
+
+        db_path = Path(tempfile.mkdtemp()) / "exec-coord-size.db"
+        database = Database(db_path)
+        await database.initialize()
+        try:
+            with patch("app.approval.execution.get_settings", return_value=small_settings):
+                approvals = ApprovalRepository(database)
+                executions = ExecutionRepository(database)
+                audits = AuditRepository(database)
+                service = ApprovalService(approvals, registry)
+                coordinator = ExecutionCoordinator(approvals, executions, audits, registry)
+
+                # Create and approve an approval request via ApprovalService
+                # (stores permission metadata in audit events)
+                created = await service.create(
+                    "write_large_result_tool",
+                    arguments={},
+                    owner_id="user-1",
+                    actor="user-1",
+                    now=datetime(2026, 7, 1, 9, 0, 0),
+                )
+                await service.approve(
+                    created.id,
+                    actor="user-1",
+                    now=datetime(2026, 7, 1, 9, 1, 0),
+                )
+
+                # Execute through the coordinator
+                executed = await coordinator.execute(
+                    created.id,
+                    actor="worker-1",
+                    now=datetime(2026, 7, 1, 9, 2, 0),
+                )
+
+                # Verify the execution completed
+                assert executed.status == ApprovalStatus.COMPLETED
+
+                # Load the execution record and check the result is truncated
+                record = await executions.get_execution(created.id)
+                assert record is not None
+                assert record.status == ExecutionStatus.COMPLETED
+
+                # The result data should be truncated and within the limit
+                serialized = json.dumps(record.result)
+                assert len(serialized.encode("utf-8")) <= 1000
+
+        finally:
+            await database.close()

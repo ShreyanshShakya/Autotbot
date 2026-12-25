@@ -44,6 +44,11 @@ class Settings(BaseSettings):
     agent_temperature: float = Field(
         default=0.2, ge=0.0, le=2.0, description="LLM temperature for agent responses"
     )
+    max_tool_result_size_bytes: int = Field(
+        default=65536,
+        ge=256,
+        description="Maximum UTF-8 bytes for a serialized tool result",
+    )
 
     # Persistence Configuration
     database_path: str = Field(default="data/autobot.db", description="SQLite database file path")
