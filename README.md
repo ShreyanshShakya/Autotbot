@@ -45,6 +45,41 @@ These tasks require context switching between applications and manual data manip
 | Type Checking | Mypy | 1.13+ |
 | Containerization | Docker | - |
 
+##System Architecture
+flowchart TB
+    U["User"] --> UI["Streamlit Frontend"]
+
+    UI --> API["FastAPI Backend"]
+
+    API --> AUTH["Authentication & Session Management"]
+    API --> AGENT["AI Agent / Orchestration"]
+
+    AGENT --> LLM["OpenRouter LLM"]
+    LLM --> AGENT
+
+    AGENT --> TR["Tool Registry"]
+
+    TR --> CALC["Calculation Tools"]
+    TR --> GMAIL["Gmail Tools"]
+    TR --> CAL["Google Calendar Tools"]
+    TR --> SHEETS["Google Sheets Tools"]
+    TR --> DRIVE["Google Drive Tools"]
+
+    GMAIL --> APPROVAL["Human Approval Gate"]
+    CAL --> APPROVAL
+    SHEETS --> APPROVAL
+    DRIVE --> APPROVAL
+
+    APPROVAL --> EXEC["Validated Tool Execution"]
+
+    AUTH --> DB[("SQLite Database")]
+    EXEC --> GOOGLE["Google Workspace APIs"]
+    EXEC --> DB
+
+    style APPROVAL fill:#fff2cc,stroke:#d6a400,color:#333
+    style LLM fill:#d9ead3,stroke:#38761d,color:#333
+    style API fill:#cfe2f3,stroke:#0b5394,color:#333
+
 ## Architecture Overview
 
 ```text
