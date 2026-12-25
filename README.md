@@ -45,7 +45,7 @@ These tasks require context switching between applications and manual data manip
 | Type Checking | Mypy | 1.13+ |
 | Containerization | Docker | - |
 
-##System Architecture
+## System Architecture
 
 flowchart TB
     U["User"] --> UI["Streamlit Frontend"]
