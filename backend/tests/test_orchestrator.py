@@ -1,5 +1,6 @@
 """Tests for agent orchestrator."""
 
+import asyncio
 import json
 from typing import Any
 from unittest.mock import AsyncMock
@@ -2086,3 +2087,85 @@ class TestConversationContextTrimming:
             item.get("tool_call_id") == "call_context_test"
             for item in result.conversation_history
         )
+
+
+class TestExecutionTimeouts:
+    @pytest.mark.asyncio
+    async def test_llm_request_timeout_is_reported_as_agent_execution_error(
+        self, mock_llm_client: AsyncMock, mock_registry: ToolRegistry
+    ) -> None:
+        from app.agent.models import AgentExecutionError
+
+        settings = Settings(
+            openrouter_api_key="test-key",
+            openrouter_model="test-model",
+            llm_request_timeout_seconds=1,
+            overall_execution_timeout_seconds=5,
+        )
+        async def slow_completion(**_kwargs: Any) -> LLMResponse:
+            await asyncio.sleep(2)
+            return LLMResponse(content="too late")
+
+        mock_llm_client.chat_completion.side_effect = slow_completion
+        orch = AgentOrchestrator(
+            llm_client=mock_llm_client, registry=mock_registry, settings=settings
+        )
+        with pytest.raises(AgentExecutionError, match="LLM communication failed"):
+            await orch.execute("Wait for a slow model")
+
+    @pytest.mark.asyncio
+    async def test_read_tool_timeout_is_bounded_and_reported_to_model(
+        self, mock_llm_client: AsyncMock
+    ) -> None:
+        class SlowReadTool(BaseTool):
+            @property
+            def name(self) -> str:
+                return "slow_read"
+
+            @property
+            def description(self) -> str:
+                return "A deliberately slow read-only tool"
+
+            @property
+            def permission(self) -> ToolPermission:
+                return ToolPermission.READ
+
+            @property
+            def approval(self) -> ToolApproval:
+                return ToolApproval.NONE
+
+            def get_schema(self) -> ToolSchema:
+                return ToolSchema(
+                    name=self.name, description=self.description, arguments={},
+                    permission=self.permission, approval=self.approval,
+                )
+
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+                await asyncio.sleep(2)
+                return ToolResult(success=True, data={"unexpected": "completed"})
+
+        registry = ToolRegistry()
+        registry.register(SlowReadTool())
+        settings = Settings(
+            openrouter_api_key="test-key",
+            openrouter_model="test-model",
+            tool_execution_timeout_seconds=1,
+            overall_execution_timeout_seconds=5,
+        )
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(
+                tool_calls=[{
+                    "id": "slow-call", "type": "function",
+                    "function": {"name": "slow_read", "arguments": "{}"},
+                }], finish_reason="tool_calls"
+            ),
+            LLMResponse(content="The read timed out.", finish_reason="stop"),
+        ]
+        orch = AgentOrchestrator(
+            llm_client=mock_llm_client, registry=registry, settings=settings
+        )
+        result = await orch.execute("Run the slow read")
+        assert result.status == ExecutionStatus.COMPLETED
+        assert len(result.tool_executions) == 1
+        assert result.tool_executions[0].success is False
+        assert "TimeoutError" in (result.tool_executions[0].error or "")
