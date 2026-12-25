@@ -2394,3 +2394,32 @@ class TestBoundedConcurrentToolExecution:
         assert "TimeoutError" in (result.tool_executions[0].error or "")
         assert result.tool_executions[1].success is True
         assert result.tool_executions[1].result_data == {"slow": False}
+
+class TestRepeatedToolCallLoopGuard:
+    @pytest.mark.asyncio
+    async def test_repeated_identical_call_forces_synthesis(
+        self, orchestrator: AgentOrchestrator, mock_llm_client: AsyncMock
+    ) -> None:
+        repeated_call = {
+            "id": "same-call",
+            "type": "function",
+            "function": {
+                "name": "calculate",
+                "arguments": '{"expression": "1 + 1"}',
+            },
+        }
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(tool_calls=[repeated_call], finish_reason="tool_calls"),
+            LLMResponse(tool_calls=[{**repeated_call, "id": "repeat-call"}], finish_reason="tool_calls"),
+            LLMResponse(content="The result is 2.", finish_reason="stop"),
+        ]
+
+        result = await orchestrator.execute("Calculate 1 + 1")
+
+        assert result.status == ExecutionStatus.COMPLETED
+        assert result.iterations == 3
+        assert len(result.tool_executions) == 2
+        assert result.tool_executions[0].success is True
+        assert result.tool_executions[1].error == "Duplicate tool call skipped"
+        assert mock_llm_client.chat_completion.call_args_list[2].kwargs["tool_choice"] == "none"
+
