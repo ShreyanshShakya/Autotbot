@@ -11,10 +11,7 @@ M1.2B SQLite repositories. It provides two components:
 
 M1.2D adds the HTTP API foundation over those components: strict request/response
 schemas, centralized structured error handling, shared application-scoped resources, and
-routes that call `ApprovalService` or `ExecutionCoordinator` only. M1.2D intentionally
-does not add authentication/authorization, an approval inbox UI, orchestrator
-integration, Google Workspace integrations, background workers, automatic retries, or a
-distributed lock. See [`docs/api.md`](api.md) for the complete HTTP contract and examples.
+routes that call `ApprovalService` or `ExecutionCoordinator` only. The M1.2D scope statement above describes that milestone when it was introduced; it is not a statement of the current repository feature set. Subsequent phases added Google OIDC authentication and persistent sessions, chat/orchestrator integration, Google Workspace OAuth and tools, and the approval UI/execution flow. The approval-domain and transaction details in this document remain focused on the approval subsystem. For current end-to-end behavior, see [the README](../README.md), [API reference](api.md), and [threat model](threat-model.md).
 
 ## Responsibilities
 
