@@ -133,3 +133,19 @@ class TestConversationContextSettings:
             Settings(max_conversation_messages=1)
         with pytest.raises(ValueError):
             Settings(max_conversation_bytes=1023)
+
+
+class TestExecutionTimeoutSettings:
+    def test_execution_timeouts_have_safe_defaults(self) -> None:
+        settings = Settings()
+        assert settings.llm_request_timeout_seconds == 60
+        assert settings.tool_execution_timeout_seconds == 30
+        assert settings.overall_execution_timeout_seconds == 300
+
+    def test_execution_timeouts_reject_values_outside_bounds(self) -> None:
+        with pytest.raises(ValueError):
+            Settings(llm_request_timeout_seconds=0)
+        with pytest.raises(ValueError):
+            Settings(tool_execution_timeout_seconds=301)
+        with pytest.raises(ValueError):
+            Settings(overall_execution_timeout_seconds=1801)
