@@ -138,6 +138,7 @@ class AgentOrchestrator:
         # burning iterations repeating an identical call.
         executed_signatures: set[str] = set()
         iterations = 0
+        force_synthesis_next_iteration = False
         execution_deadline = time.monotonic() + self._settings.overall_execution_timeout_seconds
 
         try:
@@ -155,13 +156,16 @@ class AgentOrchestrator:
                 # Reserve the final iteration for synthesis: forbid further
                 # tool calls so gathered results are turned into an answer
                 # instead of the loop ending on an unanswered tool result.
-                is_final_iteration = iterations >= self._max_iterations
-                if is_final_iteration and tool_definitions:
+                is_synthesis_iteration = (
+                    iterations >= self._max_iterations or force_synthesis_next_iteration
+                )
+                force_synthesis_next_iteration = False
+                if is_synthesis_iteration and tool_definitions:
                     messages.append(
                         LLMMessage(
                             role="system",
                             content=(
-                                "This is the final step. Do not call any more "
+                                "This is the synthesis step. Do not call any more "
                                 "tools. Answer the user now using the tool "
                                 "results already gathered; if they are "
                                 "insufficient, say what is missing."
@@ -181,7 +185,7 @@ class AgentOrchestrator:
                             messages=request_messages,
                             tools=tool_definitions if tool_definitions else None,
                             tool_choice=(
-                                "none" if is_final_iteration else "auto"
+                                "none" if is_synthesis_iteration else "auto"
                             )
                             if tool_definitions
                             else None,
@@ -197,7 +201,7 @@ class AgentOrchestrator:
                         f"LLM request exceeded {self._settings.llm_request_timeout_seconds} seconds"
                     ) from exc
 
-                if is_final_iteration and response.tool_calls:
+                if is_synthesis_iteration and response.tool_calls:
                     # Model ignored tool_choice="none"; do not execute.
                     return AgentResult(
                         final_response=(
@@ -449,6 +453,15 @@ class AgentOrchestrator:
                             summary, tool_response = run_results[candidate.tool_call_id]
                             tool_executions.append(summary)
                             messages.append(tool_response)
+
+            # Repeated identical tool calls cannot make progress. Force the
+            # next LLM request into synthesis instead of spending the remaining
+            # iteration budget asking the model to retry the same operation.
+            if any(
+                summary.error == "Duplicate tool call skipped"
+                for summary in tool_executions
+            ):
+                force_synthesis_next_iteration = True
 
             if time.monotonic() >= execution_deadline:
                 raise AgentExecutionError(
