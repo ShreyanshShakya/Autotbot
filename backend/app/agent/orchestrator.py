@@ -91,6 +91,40 @@ class AgentOrchestrator:
         owner_id: str | None = None,
         batch_id: str | None = None,
     ) -> AgentResult:
+        """Execute an agent task and emit a sanitized end-to-end duration event."""
+        execution_id = uuid4().hex
+        started = time.perf_counter()
+        outcome = "failed"
+        result: AgentResult | None = None
+        try:
+            result = await self._execute(
+                user_message=user_message,
+                conversation_history=conversation_history,
+                owner_id=owner_id,
+                batch_id=batch_id,
+            )
+            outcome = result.status.value
+            return result
+        finally:
+            logger.info(
+                "Agent execution completed",
+                extra={
+                    "execution_id": execution_id,
+                    "operation": "agent_execute",
+                    "outcome": outcome,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                    "iterations": result.iterations if result is not None else None,
+                    "tool_count": len(result.tool_executions) if result is not None else None,
+                },
+            )
+
+    async def _execute(
+        self,
+        user_message: str,
+        conversation_history: list[dict[str, Any]] | None = None,
+        owner_id: str | None = None,
+        batch_id: str | None = None,
+    ) -> AgentResult:
         """Execute an agent task from a natural language instruction.
 
         Args:
@@ -552,6 +586,8 @@ class AgentOrchestrator:
                 return self._duplicate_tool_call_result(processed)
             executed_signatures.add(signature)
 
+        tool_started = time.perf_counter()
+        tool_outcome = "failed"
         try:
             tool_timeout = min(
                 float(self._settings.tool_execution_timeout_seconds),
@@ -575,6 +611,19 @@ class AgentOrchestrator:
             tool_result = ToolResult(
                 success=False,
                 error=f"Tool execution failed: {type(exc).__name__}",
+            )
+        finally:
+            logger.info(
+                "Agent tool execution completed",
+                extra={
+                    "operation": "tool_execute",
+                    "tool_name": processed.tool_name,
+                    "outcome": (
+                        "success" if "tool_result" in locals() and tool_result.success
+                        else "failed"
+                    ),
+                    "duration_ms": round((time.perf_counter() - tool_started) * 1000, 2),
+                },
             )
 
         truncated_data, truncated_error, was_truncated = truncate_tool_result_data(
