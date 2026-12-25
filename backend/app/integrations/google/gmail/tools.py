@@ -298,6 +298,12 @@ class GetEmailTool(BaseTool):
                     description="The ID of the Gmail message to retrieve",
                     required=True,
                 ),
+                "max_body_chars": ToolArgumentSchema(
+                    type="integer",
+                    description="Maximum characters returned for each decoded body (default 12000, maximum 50000)",
+                    required=False,
+                    default=12000,
+                ),
             },
             permission=self.permission,
             approval=self.approval,
@@ -351,6 +357,9 @@ class GetEmailTool(BaseTool):
             header_map[name] = value
 
         body_text, body_html, attachments = _extract_message_content(payload)
+        body_text_truncated = len(body_text) > max_body_chars
+        body_html_truncated = len(body_html) > max_body_chars
+        attachments_truncated = len(attachments) > 20
 
         return ToolResult(
             success=True,
@@ -362,9 +371,13 @@ class GetEmailTool(BaseTool):
                 "cc": header_map.get("cc"),
                 "subject": header_map.get("subject"),
                 "date": header_map.get("date"),
-                "body_text": body_text,
-                "body_html": body_html,
-                "attachments": attachments,
+                "body_text": body_text[:max_body_chars],
+                "body_html": body_html[:max_body_chars],
+                "body_text_truncated": body_text_truncated,
+                "body_html_truncated": body_html_truncated,
+                "attachments": attachments[:20],
+                "attachment_count": len(attachments),
+                "attachments_truncated": attachments_truncated,
                 "snippet": data.get("snippet"),
                 "labels": data.get("labelIds", []),
             },
@@ -373,7 +386,11 @@ class GetEmailTool(BaseTool):
 
 
 class GetEmailThreadTool(BaseTool):
-    """Retrieve all messages in a Gmail thread."""
+    """Retrieve a bounded number of recent messages in a Gmail thread."""
+
+    _MAX_MESSAGES = 25
+    _MAX_BODY_CHARS = 12000
+    _MAX_CONCURRENT_FETCHES = 4
 
     def __init__(self, settings: Any, token_manager: TokenManager, user_id: str) -> None:
         self._settings = settings
@@ -386,7 +403,11 @@ class GetEmailThreadTool(BaseTool):
 
     @property
     def description(self) -> str:
-        return "Retrieve all messages and bodies in a Gmail conversation thread"
+        return (
+            "Retrieve the most recent messages and bounded body previews in a Gmail "
+            "conversation. Defaults to 10 messages (maximum 25); older messages are "
+            "omitted and the response reports how many were omitted."
+        )
 
     @property
     def permission(self) -> ToolPermission:
@@ -406,6 +427,12 @@ class GetEmailThreadTool(BaseTool):
                     description="Gmail thread ID returned by search_emails",
                     required=True,
                 ),
+                "max_messages": ToolArgumentSchema(
+                    type="integer",
+                    description="Most recent messages to retrieve (default 10, maximum 25)",
+                    required=False,
+                    default=10,
+                ),
             },
             permission=self.permission,
             approval=self.approval,
@@ -414,55 +441,139 @@ class GetEmailThreadTool(BaseTool):
     async def execute(self, arguments: dict[str, Any]) -> ToolResult:
         thread_id = arguments.get("thread_id")
         if not isinstance(thread_id, str) or not thread_id.strip():
-            return ToolResult(success=False, error="thread_id is required", confirmed_no_side_effect=True)
+            return ToolResult(
+                success=False,
+                error="thread_id is required",
+                confirmed_no_side_effect=True,
+            )
+
+        try:
+            max_messages = int(arguments.get("max_messages", 10))
+        except (TypeError, ValueError):
+            max_messages = 10
+        max_messages = min(max(max_messages, 1), self._MAX_MESSAGES)
 
         from urllib.parse import quote
 
         client = GoogleApiClient(
-            self._settings, self._token_manager, self._user_id,
+            self._settings,
+            self._token_manager,
+            self._user_id,
             required_scopes=("https://www.googleapis.com/auth/gmail.readonly",),
         )
         try:
+            # Fetch only thread/message metadata first. The full MIME payloads
+            # are requested individually only for the bounded recent subset.
             response = await client.get(
                 f"/gmail/v1/users/me/threads/{quote(thread_id, safe='')}",
-                params={"format": "full"},
+                params={
+                    "format": "metadata",
+                    "metadataHeaders": ["From", "To", "Cc", "Subject", "Date"],
+                },
             )
+            if response.status_code == 404:
+                return ToolResult(
+                    success=False,
+                    error="Gmail thread not found or not accessible",
+                    confirmed_no_side_effect=True,
+                )
+            if response.status_code != 200:
+                return ToolResult(
+                    success=False,
+                    error=f"Gmail API error: {response.status_code}",
+                )
+
+            data = response.json()
+            all_messages = data.get("messages", [])
+            selected = all_messages[-max_messages:]
+            semaphore = asyncio.Semaphore(self._MAX_CONCURRENT_FETCHES)
+
+            async def fetch_message(metadata_message: dict[str, Any]) -> dict[str, Any]:
+                message_id = metadata_message.get("id")
+                payload = metadata_message.get("payload", {})
+                headers = payload.get("headers", [])
+                header_map = {
+                    str(item.get("name", "")).lower(): item.get("value", "")
+                    for item in headers
+                    if isinstance(item, dict)
+                }
+                entry: dict[str, Any] = {
+                    "message_id": message_id,
+                    "sender": header_map.get("from"),
+                    "recipients": header_map.get("to"),
+                    "cc": header_map.get("cc"),
+                    "subject": header_map.get("subject"),
+                    "date": header_map.get("date"),
+                    "snippet": metadata_message.get("snippet"),
+                    "body_text": "",
+                    "body_html": "",
+                    "attachments": [],
+                    "body_truncated": False,
+                    "attachments_truncated": False,
+                }
+                if not message_id:
+                    entry["fetch_error"] = "Message ID missing from thread metadata"
+                    return entry
+
+                async with semaphore:
+                    try:
+                        full_response = await client.get(
+                            f"/gmail/v1/users/me/messages/{quote(str(message_id), safe='')}",
+                            params={"format": "full"},
+                        )
+                    except Exception:
+                        entry["fetch_error"] = "Message body could not be retrieved"
+                        return entry
+
+                if full_response.status_code != 200:
+                    entry["fetch_error"] = (
+                        f"Message body retrieval failed: {full_response.status_code}"
+                    )
+                    return entry
+
+                full_data = full_response.json()
+                full_payload = full_data.get("payload", {})
+                body_text, body_html, attachments = _extract_message_content(full_payload)
+                entry.update({
+                    "sender": entry["sender"] or self._header_value(full_payload, "from"),
+                    "recipients": entry["recipients"] or self._header_value(full_payload, "to"),
+                    "cc": entry["cc"] or self._header_value(full_payload, "cc"),
+                    "subject": entry["subject"] or self._header_value(full_payload, "subject"),
+                    "date": entry["date"] or self._header_value(full_payload, "date"),
+                    "body_text": body_text[:self._MAX_BODY_CHARS],
+                    "body_html": body_html[:self._MAX_BODY_CHARS],
+                    "body_truncated": (
+                        len(body_text) > self._MAX_BODY_CHARS
+                        or len(body_html) > self._MAX_BODY_CHARS
+                    ),
+                    "attachments": attachments[:20],
+                    "attachment_count": len(attachments),
+                    "attachments_truncated": len(attachments) > 20,
+                })
+                return entry
+
+            messages = await asyncio.gather(*(fetch_message(m) for m in selected))
         finally:
             await client.close()
-        if response.status_code == 404:
-            return ToolResult(success=False, error="Gmail thread not found or not accessible", confirmed_no_side_effect=True)
-        if response.status_code != 200:
-            return ToolResult(success=False, error=f"Gmail API error: {response.status_code}")
 
-        data = response.json()
-        messages: list[dict[str, Any]] = []
-        for message in data.get("messages", []):
-            payload = message.get("payload", {})
-            header_map = {
-                str(item.get("name", "")).lower(): item.get("value", "")
-                for item in payload.get("headers", [])
-            }
-            body_text, body_html, attachments = _extract_message_content(payload)
-            messages.append({
-                "message_id": message.get("id"),
-                "sender": header_map.get("from"),
-                "recipients": header_map.get("to"),
-                "cc": header_map.get("cc"),
-                "subject": header_map.get("subject"),
-                "date": header_map.get("date"),
-                "body_text": body_text,
-                "body_html": body_html,
-                "attachments": attachments,
-                "snippet": message.get("snippet"),
-            })
         return ToolResult(
             success=True,
             data={
                 "thread_id": data.get("id", thread_id),
                 "message_count": len(messages),
+                "total_message_count": len(all_messages),
+                "omitted_message_count": max(0, len(all_messages) - len(messages)),
+                "messages_truncated": len(all_messages) > len(messages),
                 "messages": messages,
             },
         )
+
+    @staticmethod
+    def _header_value(payload: dict[str, Any], name: str) -> str | None:
+        for header in payload.get("headers", []):
+            if isinstance(header, dict) and str(header.get("name", "")).lower() == name:
+                return header.get("value")
+        return None
 
 
 class CreateEmailDraftTool(BaseTool):
