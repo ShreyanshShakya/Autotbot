@@ -1582,7 +1582,7 @@ class TestToolResultSizeEnforcement:
             async def execute(self, arguments: dict[str, Any]) -> ToolResult:
                 return ToolResult(
                     success=True,
-                    data={"payload": "z" * 200000},
+                    data={"payload": "你好🙂 café — 東京 " * 20000},
                 )
 
         registry = ToolRegistry()
@@ -1634,6 +1634,9 @@ class TestToolResultSizeEnforcement:
                 content = msg.get("content", "")
                 content_bytes = len(content.encode("utf-8"))
                 assert content_bytes <= 1000, f"Tool message too large: {content_bytes} bytes"
+                parsed_content = json.loads(content)
+                assert list(parsed_content) == ["data", "error", "success"]
+                assert "你好" in content or "🙂" in content
 
     @pytest.mark.asyncio
     async def test_orchestrator_small_result_not_truncated(
