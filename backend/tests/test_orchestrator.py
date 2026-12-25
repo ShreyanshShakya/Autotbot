@@ -133,6 +133,56 @@ class TestSimpleTextResponse:
         assert result.iterations == 1
 
 
+class TestExecutionTelemetry:
+    @pytest.mark.asyncio
+    async def test_agent_and_tool_latency_events_are_sanitized(
+        self,
+        orchestrator: AgentOrchestrator,
+        mock_llm_client: AsyncMock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(
+                tool_calls=[{
+                    "id": "calc-telemetry",
+                    "type": "function",
+                    "function": {
+                        "name": "calculate",
+                        "arguments": '{"expression": "2 + 2"}',
+                    },
+                }],
+                finish_reason="tool_calls",
+            ),
+            LLMResponse(content="The result is 4.", finish_reason="stop"),
+        ]
+
+        with caplog.at_level("INFO", logger="app.agent.orchestrator"):
+            result = await orchestrator.execute("Calculate a value that must not be logged")
+
+        agent_records = [
+            record for record in caplog.records
+            if record.message == "Agent execution completed"
+        ]
+        tool_records = [
+            record for record in caplog.records
+            if record.message == "Agent tool execution completed"
+        ]
+        assert result.status == ExecutionStatus.COMPLETED
+        assert len(agent_records) == 1
+        assert agent_records[0].operation == "agent_execute"
+        assert agent_records[0].outcome == ExecutionStatus.COMPLETED.value
+        assert agent_records[0].duration_ms >= 0
+        assert agent_records[0].iterations == 2
+        assert agent_records[0].tool_count == 1
+        assert len(tool_records) == 1
+        assert tool_records[0].operation == "tool_execute"
+        assert tool_records[0].tool_name == "calculate"
+        assert tool_records[0].outcome == "success"
+        assert tool_records[0].duration_ms >= 0
+        assert "Calculate a value that must not be logged" not in caplog.text
+        assert '{"expression": "2 + 2"}' not in caplog.text
+
+
 class TestSingleToolCall:
     """Tests for single tool call execution."""
 
