@@ -46,6 +46,7 @@ These tasks require context switching between applications and manual data manip
 | Containerization | Docker | - |
 
 ##System Architecture
+
 flowchart TB
     U["User"] --> UI["Streamlit Frontend"]
 
@@ -79,6 +80,7 @@ flowchart TB
     style APPROVAL fill:#fff2cc,stroke:#d6a400,color:#333
     style LLM fill:#d9ead3,stroke:#38761d,color:#333
     style API fill:#cfe2f3,stroke:#0b5394,color:#333
+
 
 ## Architecture Overview
 
