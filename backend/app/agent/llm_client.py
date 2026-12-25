@@ -153,6 +153,7 @@ class LLMClient:
                 attempt_started = time.perf_counter()
                 outcome = "cancelled"
                 status_code = None
+                backoff_seconds = 0.0
                 try:
                     response = await self.client.chat.completions.create(**params)
                     outcome = "success"
@@ -171,6 +172,7 @@ class LLMClient:
                         self._settings.llm_retry_backoff_seconds * (2 ** attempt),
                         2.0,
                     )
+                    backoff_seconds = delay
                     logger.warning(
                         "Retryable LLM request failure (%s); retry %d/%d in %.2fs",
                         type(exc).__name__,
@@ -189,8 +191,13 @@ class LLMClient:
                             "attempt": attempt + 1,
                             "outcome": outcome,
                             "duration_ms": round(
-                                (time.perf_counter() - attempt_started) * 1000, 2
+                                max(
+                                    0.0,
+                                    time.perf_counter() - attempt_started - backoff_seconds,
+                                ) * 1000,
+                                2,
                             ),
+                            "backoff_ms": round(backoff_seconds * 1000, 2),
                             "http_status": status_code,
                         },
                     )
