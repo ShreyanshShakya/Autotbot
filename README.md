@@ -1,5 +1,7 @@
 # Autobot — Secure AI Workspace Agent
 
+[![CI](https://github.com/ShreyanshShakya/Autotbot/actions/workflows/backend-ci.yml/badge.svg?branch=master)](https://github.com/ShreyanshShakya/Autotbot/actions/workflows/backend-ci.yml)
+
 Autobot is a tool-using AI workspace assistant. Users interact through a Streamlit
 frontend; a FastAPI backend authenticates requests, plans tool calls with an LLM,
 enforces permissions and approval requirements, and connects to Google Workspace.
@@ -132,6 +134,7 @@ docs/
   api.md
   architecture.md
   approval-engine.md
+  threat-model.md
 .github/
   workflows/              GitHub Actions
 Dockerfile
@@ -266,6 +269,7 @@ for a given commit; a green test run should not be inferred from documentation.
 
 ## Documentation
 
+- [Threat model and attack model](docs/threat-model.md) — assets, trust boundaries, abuse cases, controls, and residual risks
 - [Detailed architecture](docs/architecture.md)
 - [API reference](docs/api.md)
 - [Approval and execution model](docs/approval-engine.md)
