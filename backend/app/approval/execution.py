@@ -210,7 +210,8 @@ class ExecutionCoordinator:
 
         tool = resolved.tool
         try:
-            tool_result = await tool.execute(validated_arguments)
+            async with asyncio.timeout(float(get_settings().tool_execution_timeout_seconds)):
+                tool_result = await tool.execute(validated_arguments)
         except ConfirmedNoSideEffectError as exc:
             await self._raise_confirmed_failure(
                 approval,
