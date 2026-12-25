@@ -380,120 +380,75 @@ class AgentOrchestrator:
                         )
                         messages.append(tool_response)
                 else:
-                    # All non-error calls are READ + NONE: execute them.
-                    for processed in auto_calls:
-                        tool_call_id = processed.tool_call_id
-                        signature = (
-                            processed.tool_name
-                            + ":"
-                            + json.dumps(processed.arguments, sort_keys=True, default=str)
-                        )
-                        if signature in executed_signatures:
-                            # Identical read already executed this run; do
-                            # not spend another execution on it. Point the
-                            # model at the earlier result and to answering.
-                            tool_executions.append(
-                                ToolExecutionSummary(
-                                    tool_name=processed.tool_name,
-                                    arguments=processed.arguments,
-                                    success=False,
-                                    error="Duplicate tool call skipped",
-                                    requires_approval=False,
-                                    approved=False,
-                                )
+                    # Preserve the all-or-nothing approval gate. Within an
+                    # ungated batch, only explicitly opted-in contiguous runs
+                    # may overlap; all other tools remain sequential.
+                    index = 0
+                    while index < len(auto_calls):
+                        processed = auto_calls[index]
+                        if not processed.tool.supports_concurrent_execution:
+                            summary, tool_response = await self._execute_auto_tool_call(
+                                processed, executed_signatures, execution_deadline
                             )
-                            messages.append(
-                                LLMMessage(
-                                    role="tool",
-                                    tool_call_id=tool_call_id,
-                                    content=json.dumps(
-                                        {
-                                            "success": False,
-                                            "error": (
-                                                "This exact tool call was already "
-                                                "executed earlier in this task. Use "
-                                                "that earlier result; do not repeat "
-                                                "the call. Answer the user now if "
-                                                "you have enough information."
-                                            ),
-                                            "tool_name": processed.tool_name,
-                                        }
-                                    ),
-                                )
-                            )
+                            tool_executions.append(summary)
+                            messages.append(tool_response)
+                            index += 1
                             continue
-                        executed_signatures.add(signature)
-                        try:
-                            tool_timeout = min(
-                                float(self._settings.tool_execution_timeout_seconds),
-                                max(0.001, execution_deadline - time.monotonic()),
-                            )
-                            async with asyncio.timeout(tool_timeout):
-                                tool_result = await processed.tool.execute(processed.arguments)
-                        except ConfirmedNoSideEffectError as e:
-                            # Confirmed pre-execution failure: no side effect
-                            # occurred, so this is a terminal FAILED outcome,
-                            # not an ambiguous outcome requiring reconciliation.
-                            logger.warning(
-                                "Confirmed no-side-effect failure for '%s': %s",
-                                processed.tool_name,
-                                e,
-                            )
-                            tool_result = ToolResult(
-                                success=False,
-                                error=str(e),
-                                confirmed_no_side_effect=True,
-                            )
-                        except Exception as e:
-                            logger.exception(f"Tool execution failed for '{processed.tool_name}'")
-                            tool_result = ToolResult(
-                                success=False,
-                                error=f"Tool execution failed: {type(e).__name__}",
-                            )
 
-                        # Apply universal tool-result size limit before storing
-                        # or serializing. Tool arguments are never modified.
-                        truncated_data, truncated_error, _was_truncated = truncate_tool_result_data(
-                            tool_result.data,
-                            self._settings.max_tool_result_size_bytes,
-                            success=tool_result.success,
-                            error=tool_result.error,
-                        )
-                        if _was_truncated or truncated_error is not None:
-                            tool_result = ToolResult(
-                                success=tool_result.success,
-                                data=truncated_data,
-                                error=truncated_error,
-                                confirmed_no_side_effect=tool_result.confirmed_no_side_effect,
-                            )
+                        concurrent_run: list[_ProcessedToolCall] = []
+                        while (
+                            index < len(auto_calls)
+                            and auto_calls[index].tool.supports_concurrent_execution
+                        ):
+                            concurrent_run.append(auto_calls[index])
+                            index += 1
 
-                        tool_executions.append(
-                            ToolExecutionSummary(
-                                tool_name=processed.tool_name,
-                                arguments=processed.arguments,
-                                success=tool_result.success,
-                                result_data=tool_result.data,
-                                error=tool_result.error,
-                                requires_approval=False,
-                                approved=True,
+                        # Reserve signatures before launching tasks so identical
+                        # calls in the same batch can never race each other.
+                        unique_calls: list[_ProcessedToolCall] = []
+                        run_results: dict[str, tuple[ToolExecutionSummary, LLMMessage]] = {}
+                        for candidate in concurrent_run:
+                            signature = (
+                                candidate.tool_name
+                                + ":"
+                                + json.dumps(candidate.arguments, sort_keys=True, default=str)
                             )
+                            if signature in executed_signatures:
+                                run_results[candidate.tool_call_id] = self._duplicate_tool_call_result(
+                                    candidate
+                                )
+                            else:
+                                executed_signatures.add(signature)
+                                unique_calls.append(candidate)
+
+                        semaphore = asyncio.Semaphore(
+                            self._settings.max_concurrent_tool_executions
                         )
 
-                        tool_response = LLMMessage(
-                            role="tool",
-                            tool_call_id=tool_call_id,
-                            content=json.dumps(
-                                {
-                                    "success": tool_result.success,
-                                    "data": tool_result.data,
-                                    "error": tool_result.error,
-                                },
-                                ensure_ascii=False,
-                                separators=(",", ":"),
-                                sort_keys=True,
-                            ),
-                        )
-                        messages.append(tool_response)
+                        async def execute_bounded(
+                            candidate: _ProcessedToolCall,
+                        ) -> tuple[str, tuple[ToolExecutionSummary, LLMMessage]]:
+                            async with semaphore:
+                                result = await self._execute_auto_tool_call(
+                                    candidate,
+                                    executed_signatures,
+                                    execution_deadline,
+                                    signature_already_reserved=True,
+                                )
+                                return candidate.tool_call_id, result
+
+                        if unique_calls:
+                            completed = await asyncio.gather(
+                                *(execute_bounded(candidate) for candidate in unique_calls)
+                            )
+                            run_results.update(completed)
+
+                        # Emit results in the original LLM-declared order,
+                        # independent of task completion order.
+                        for candidate in concurrent_run:
+                            summary, tool_response = run_results[candidate.tool_call_id]
+                            tool_executions.append(summary)
+                            messages.append(tool_response)
 
             if time.monotonic() >= execution_deadline:
                 raise AgentExecutionError(
@@ -534,6 +489,119 @@ class AgentOrchestrator:
                 status=ExecutionStatus.ERROR,
                 details={"iterations": iterations, "error_type": type(e).__name__},
             ) from e
+
+    @staticmethod
+    def _duplicate_tool_call_result(
+        processed: _ProcessedToolCall,
+    ) -> tuple[ToolExecutionSummary, LLMMessage]:
+        """Build the stable response for an identical read already executed."""
+        summary = ToolExecutionSummary(
+            tool_name=processed.tool_name,
+            arguments=processed.arguments,
+            success=False,
+            error="Duplicate tool call skipped",
+            requires_approval=False,
+            approved=False,
+        )
+        response = LLMMessage(
+            role="tool",
+            tool_call_id=processed.tool_call_id,
+            content=json.dumps(
+                {
+                    "success": False,
+                    "error": (
+                        "This exact tool call was already executed earlier in this task. "
+                        "Use that earlier result; do not repeat the call. Answer the user "
+                        "now if you have enough information."
+                    ),
+                    "tool_name": processed.tool_name,
+                }
+            ),
+        )
+        return summary, response
+
+    async def _execute_auto_tool_call(
+        self,
+        processed: _ProcessedToolCall,
+        executed_signatures: set[str],
+        execution_deadline: float,
+        *,
+        signature_already_reserved: bool = False,
+    ) -> tuple[ToolExecutionSummary, LLMMessage]:
+        """Execute one approved-for-auto read and normalize its bounded result."""
+        signature = (
+            processed.tool_name
+            + ":"
+            + json.dumps(processed.arguments, sort_keys=True, default=str)
+        )
+        if not signature_already_reserved:
+            if signature in executed_signatures:
+                return self._duplicate_tool_call_result(processed)
+            executed_signatures.add(signature)
+
+        try:
+            tool_timeout = min(
+                float(self._settings.tool_execution_timeout_seconds),
+                max(0.001, execution_deadline - time.monotonic()),
+            )
+            async with asyncio.timeout(tool_timeout):
+                tool_result = await processed.tool.execute(processed.arguments)
+        except ConfirmedNoSideEffectError as exc:
+            logger.warning(
+                "Confirmed no-side-effect failure for '%s': %s",
+                processed.tool_name,
+                exc,
+            )
+            tool_result = ToolResult(
+                success=False,
+                error=str(exc),
+                confirmed_no_side_effect=True,
+            )
+        except Exception as exc:
+            logger.exception("Tool execution failed for '%s'", processed.tool_name)
+            tool_result = ToolResult(
+                success=False,
+                error=f"Tool execution failed: {type(exc).__name__}",
+            )
+
+        truncated_data, truncated_error, was_truncated = truncate_tool_result_data(
+            tool_result.data,
+            self._settings.max_tool_result_size_bytes,
+            success=tool_result.success,
+            error=tool_result.error,
+        )
+        if was_truncated or truncated_error is not None:
+            tool_result = ToolResult(
+                success=tool_result.success,
+                data=truncated_data,
+                error=truncated_error,
+                confirmed_no_side_effect=tool_result.confirmed_no_side_effect,
+            )
+
+        summary = ToolExecutionSummary(
+            tool_name=processed.tool_name,
+            arguments=processed.arguments,
+            success=tool_result.success,
+            result_data=tool_result.data,
+            error=tool_result.error,
+            requires_approval=False,
+            approved=True,
+        )
+        response = LLMMessage(
+            role="tool",
+            tool_call_id=processed.tool_call_id,
+            content=json.dumps(
+                {
+                    "success": tool_result.success,
+                    "data": tool_result.data,
+                    "error": tool_result.error,
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            ),
+        )
+        return summary, response
 
     async def _process_tool_call(self, tool_call: dict[str, Any]) -> _ProcessedToolCall:
         """Validate a single tool call without executing it.
