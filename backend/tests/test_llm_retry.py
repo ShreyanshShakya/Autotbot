@@ -1,5 +1,6 @@
 """Tests for bounded transient LLM request retries."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -109,6 +110,16 @@ async def test_permanent_http_error_is_not_retried(monkeypatch: pytest.MonkeyPat
 
     assert completions.calls == 1
     sleep.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cancellation_is_propagated_without_retry() -> None:
+    client, completions = _client([asyncio.CancelledError(), _success_response()], retries=2)
+
+    with pytest.raises(asyncio.CancelledError):
+        await client.chat_completion(messages=[])
+
+    assert completions.calls == 1
 
 
 def test_llm_retry_configuration_has_safe_bounds() -> None:
