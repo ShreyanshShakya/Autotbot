@@ -483,8 +483,8 @@ def truncate_tool_result_data(
 
     # Check if the complete response already fits (with possibly truncated error).
     response = {"success": success, "data": data, "error": truncated_error}
-    if _json_serialized_bytes(response) <= max_bytes and not error_was_truncated:
-        return data, None, False
+    if _json_serialized_bytes(response) <= max_bytes:
+        return data, truncated_error, error_was_truncated
 
     # Compute overhead for everything except the data value
     template = json.dumps(
