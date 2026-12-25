@@ -1,7 +1,9 @@
 """Agent orchestrator for coordinating LLM and tool execution."""
 
+import asyncio
 import json
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -136,9 +138,17 @@ class AgentOrchestrator:
         # burning iterations repeating an identical call.
         executed_signatures: set[str] = set()
         iterations = 0
+        execution_deadline = time.monotonic() + self._settings.overall_execution_timeout_seconds
 
         try:
             while iterations < self._max_iterations:
+                remaining_seconds = execution_deadline - time.monotonic()
+                if remaining_seconds <= 0:
+                    raise AgentExecutionError(
+                        "Overall agent execution deadline exceeded",
+                        status=ExecutionStatus.ERROR,
+                        details={"iterations": iterations, "error_type": "ExecutionTimeout"},
+                    )
                 iterations += 1
                 logger.debug(f"Agent iteration {iterations}/{self._max_iterations}")
 
@@ -161,15 +171,31 @@ class AgentOrchestrator:
                 request_messages = self._trim_conversation_context(
                     messages, current_user_message
                 )
-                response = await self._llm_client.chat_completion(
-                    messages=request_messages,
-                    tools=tool_definitions if tool_definitions else None,
-                    tool_choice=(
-                        "none" if is_final_iteration else "auto"
-                    )
-                    if tool_definitions
-                    else None,
+                request_timeout = min(
+                    float(self._settings.llm_request_timeout_seconds),
+                    max(0.001, execution_deadline - time.monotonic()),
                 )
+                try:
+                    async with asyncio.timeout(request_timeout):
+                        response = await self._llm_client.chat_completion(
+                            messages=request_messages,
+                            tools=tool_definitions if tool_definitions else None,
+                            tool_choice=(
+                                "none" if is_final_iteration else "auto"
+                            )
+                            if tool_definitions
+                            else None,
+                        )
+                except TimeoutError as exc:
+                    if time.monotonic() >= execution_deadline:
+                        raise AgentExecutionError(
+                            "Overall agent execution deadline exceeded during LLM request",
+                            status=ExecutionStatus.ERROR,
+                            details={"iterations": iterations, "error_type": "ExecutionTimeout"},
+                        ) from exc
+                    raise LLMError(
+                        f"LLM request exceeded {self._settings.llm_request_timeout_seconds} seconds"
+                    ) from exc
 
                 if is_final_iteration and response.tool_calls:
                     # Model ignored tool_choice="none"; do not execute.
@@ -398,7 +424,12 @@ class AgentOrchestrator:
                             continue
                         executed_signatures.add(signature)
                         try:
-                            tool_result = await processed.tool.execute(processed.arguments)
+                            tool_timeout = min(
+                                float(self._settings.tool_execution_timeout_seconds),
+                                max(0.001, execution_deadline - time.monotonic()),
+                            )
+                            async with asyncio.timeout(tool_timeout):
+                                tool_result = await processed.tool.execute(processed.arguments)
                         except ConfirmedNoSideEffectError as e:
                             # Confirmed pre-execution failure: no side effect
                             # occurred, so this is a terminal FAILED outcome,
