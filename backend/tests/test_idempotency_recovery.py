@@ -7,7 +7,8 @@ outcomes, and persistence of idempotency state across database reloads.
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
+from datetime import timedelta
 from typing import Any
 from unittest.mock import patch
 
@@ -21,6 +22,7 @@ from app.auth.models import User
 from app.core.config import Settings
 from app.database.connection import Database
 from app.database.exceptions import PersistenceError
+from app.database.serialization import serialize_timestamp, utc_now
 from app.main import create_app
 from app.repositories.idempotency_repository import (
     IdempotencyRepository,
@@ -182,8 +184,8 @@ class TestIdempotencyExistingBehavior:
                 )
                 assert resp_b.status_code == 200
         finally:
-            llm_patch_a.stop()
             llm_patch_b.stop()
+            llm_patch_a.stop()
 
 
 # ---------------------------------------------------------------------------
@@ -1293,3 +1295,96 @@ class TestConversationNotFoundDoesNotLeaveKeyInProgress:
             asyncio.run(check())
         finally:
             llm_patch.stop()
+
+
+class TestExpiredRecordCleanupRace:
+    """Expired-cache cleanup must not delete a newer claim for the same key."""
+
+    @pytest.mark.parametrize("lookup_method", ["lookup", "get_by_key_and_owner"])
+    def test_cleanup_does_not_delete_replacement_record(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch, lookup_method: str
+    ) -> None:
+        """A replacement inserted after the read must survive stale cleanup."""
+        database = Database(tmp_path / f"cleanup-race-{lookup_method}.db")
+        repository = IdempotencyRepository(database)
+        key = "key-cleanup-race"
+        owner_id = "owner-cleanup-race"
+        original_hash = "original-request-hash"
+        replacement_hash = "replacement-request-hash"
+
+        async def run() -> None:
+            await database.initialize()
+            assert await repository.claim(key, owner_id, original_hash, ttl_seconds=1)
+            assert await repository.complete(
+                key, owner_id, original_hash, {"cached": True}, ttl_seconds=1
+            )
+            expired_at = serialize_timestamp(utc_now() - timedelta(seconds=5))
+            async with database.connection() as connection:
+                await connection.execute(
+                    """
+                    UPDATE idempotency_keys
+                    SET expires_at = ?
+                    WHERE key = ? AND owner_id = ? AND request_hash = ?
+                    """,
+                    (expired_at, key, owner_id, original_hash),
+                )
+
+            original_transaction = database.transaction
+            interleaved = False
+
+            @asynccontextmanager
+            async def transaction_with_replacement(*, immediate: bool = False):
+                nonlocal interleaved
+                if not interleaved:
+                    interleaved = True
+                    now = utc_now()
+                    async with original_transaction(immediate=True) as connection:
+                        await connection.execute(
+                            """
+                            DELETE FROM idempotency_keys
+                            WHERE key = ? AND owner_id = ? AND request_hash = ?
+                            """,
+                            (key, owner_id, original_hash),
+                        )
+                        await connection.execute(
+                            """
+                            INSERT INTO idempotency_keys (
+                                key, owner_id, request_hash, response_json, status,
+                                created_at, expires_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                key,
+                                owner_id,
+                                replacement_hash,
+                                "{}",
+                                "in_progress",
+                                serialize_timestamp(now),
+                                serialize_timestamp(now + timedelta(hours=1)),
+                            ),
+                        )
+                async with original_transaction(immediate=immediate) as connection:
+                    yield connection
+
+            monkeypatch.setattr(database, "transaction", transaction_with_replacement)
+
+            if lookup_method == "lookup":
+                assert await repository.lookup(key, owner_id, original_hash) is None
+            else:
+                assert await repository.get_by_key_and_owner(key, owner_id) is None
+
+            async with database.connection() as connection:
+                cursor = await connection.execute(
+                    """
+                    SELECT request_hash, status FROM idempotency_keys
+                    WHERE key = ? AND owner_id = ?
+                    """,
+                    (key, owner_id),
+                )
+                row = await cursor.fetchone()
+            assert row is not None
+            assert row["request_hash"] == replacement_hash
+            assert row["status"] == "in_progress"
+            await database.close()
+
+        asyncio.run(run())
