@@ -120,7 +120,7 @@ class SearchEmailsTool(BaseTool):
                 ),
                 "max_results": ToolArgumentSchema(
                     type="integer",
-                    description="Maximum number of messages to return",
+                    description="Maximum messages to return per page (default 10, maximum 100)",
                     required=False,
                     default=10,
                 ),
@@ -147,7 +147,7 @@ class SearchEmailsTool(BaseTool):
             max_results = int(arguments.get("max_results", 10))
         except (TypeError, ValueError):
             max_results = 10
-        max_results = max(1, min(max_results, 500))
+        max_results = max(1, min(max_results, 100))
 
         page_token = arguments.get("page_token")
 
@@ -278,7 +278,8 @@ class GetEmailTool(BaseTool):
 
     @property
     def description(self) -> str:
-        return "Retrieve a specific Gmail message by ID"
+        return ("Retrieve a Gmail message by ID with body text and HTML each capped at "
+                "12000 characters by default (maximum configurable cap: 50000)")
 
     @property
     def permission(self) -> ToolPermission:
