@@ -1,5 +1,6 @@
 """Tests for tool registry and base tool interface."""
 
+import json
 from typing import Any
 
 import pytest
@@ -371,8 +372,6 @@ class TestToolResultTruncation:
             "data": truncated_data,
             "error": truncated_error,
         }
-        import json
-
         assert truncated_data == data
         assert truncated_error is not None
         assert len(truncated_error) < len("provider detail " * 100)
