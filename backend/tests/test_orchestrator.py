@@ -2327,3 +2327,70 @@ class TestBoundedConcurrentToolExecution:
                 return ToolResult(success=True)
 
         assert DefaultReadTool().supports_concurrent_execution is False
+
+
+    @pytest.mark.asyncio
+    async def test_one_concurrent_tool_timeout_does_not_cancel_sibling(
+        self, mock_llm_client: AsyncMock
+    ) -> None:
+        class MixedLatencyReadTool(BaseTool):
+            @property
+            def name(self) -> str:
+                return "mixed_latency_read"
+
+            @property
+            def description(self) -> str:
+                return "A concurrent read with one deliberately slow argument"
+
+            @property
+            def supports_concurrent_execution(self) -> bool:
+                return True
+
+            def get_schema(self) -> ToolSchema:
+                return ToolSchema(
+                    name=self.name,
+                    description=self.description,
+                    arguments={
+                        "slow": ToolArgumentSchema(
+                            type="boolean", description="Whether to delay", required=True
+                        )
+                    },
+                )
+
+            async def execute(self, arguments: dict[str, Any]) -> ToolResult:
+                if arguments["slow"]:
+                    await asyncio.sleep(2)
+                return ToolResult(success=True, data={"slow": arguments["slow"]})
+
+        registry = ToolRegistry()
+        registry.register(MixedLatencyReadTool())
+        settings = Settings(
+            openrouter_api_key="test-key",
+            openrouter_model="test-model",
+            tool_execution_timeout_seconds=1,
+            overall_execution_timeout_seconds=5,
+        )
+        mock_llm_client.chat_completion.side_effect = [
+            LLMResponse(
+                tool_calls=[
+                    {"id": "slow", "type": "function", "function": {
+                        "name": "mixed_latency_read", "arguments": '{"slow": true}'
+                    }},
+                    {"id": "fast", "type": "function", "function": {
+                        "name": "mixed_latency_read", "arguments": '{"slow": false}'
+                    }},
+                ],
+                finish_reason="tool_calls",
+            ),
+            LLMResponse(content="done", finish_reason="stop"),
+        ]
+        result = await AgentOrchestrator(
+            llm_client=mock_llm_client, registry=registry, settings=settings
+        ).execute("Run one slow and one fast read")
+
+        assert result.status == ExecutionStatus.COMPLETED
+        assert len(result.tool_executions) == 2
+        assert result.tool_executions[0].success is False
+        assert "TimeoutError" in (result.tool_executions[0].error or "")
+        assert result.tool_executions[1].success is True
+        assert result.tool_executions[1].result_data == {"slow": False}
