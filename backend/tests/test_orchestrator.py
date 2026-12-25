@@ -174,10 +174,12 @@ class TestExecutionTelemetry:
         assert agent_records[0].duration_ms >= 0
         assert agent_records[0].iterations == 2
         assert agent_records[0].tool_count == 1
+        assert agent_records[0].execution_id
         assert len(tool_records) == 1
         assert tool_records[0].operation == "tool_execute"
         assert tool_records[0].tool_name == "calculate"
         assert tool_records[0].outcome == "success"
+        assert tool_records[0].execution_id == agent_records[0].execution_id
         assert tool_records[0].duration_ms >= 0
         assert "Calculate a value that must not be logged" not in caplog.text
         assert '{"expression": "2 + 2"}' not in caplog.text
