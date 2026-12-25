@@ -1937,12 +1937,15 @@ class TestExecutionTimeoutRecovery:
         )
         approved = await _approved(harness)
 
-        with pytest.raises(ReconciliationRequiredError, match="TimeoutError"):
+        with pytest.raises(ReconciliationRequiredError) as exc_info:
             await harness.coordinator.execute(
                 approved.id,
                 actor="worker-timeout",
                 now=BASE_TIME + timedelta(minutes=1),
             )
+        # The public error message is intentionally generic; the original
+        # timeout remains available as the chained cause for diagnostics.
+        assert isinstance(exc_info.value.__cause__, TimeoutError)
 
         loaded = await harness.approvals.get_by_id(approved.id)
         assert loaded is not None
