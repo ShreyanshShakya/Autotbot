@@ -9,6 +9,7 @@ import pytest
 from openai import APIConnectionError, APIStatusError
 
 from app.agent.llm_client import LLMClient
+from app.agent.trace_context import execution_trace_id
 from app.core.config import Settings
 from app.core.exceptions import LLMError
 
@@ -85,8 +86,12 @@ async def test_request_attempt_logs_safe_latency_metadata(
     monkeypatch.setattr("app.agent.llm_client.asyncio.sleep", sleep)
     client, completions = _client([_status_error(503), _success_response()], retries=1)
 
-    with caplog.at_level("INFO", logger="app.agent.llm_client"):
-        result = await client.chat_completion(messages=[])
+    trace_token = execution_trace_id.set("trace-test-id")
+    try:
+        with caplog.at_level("INFO", logger="app.agent.llm_client"):
+            result = await client.chat_completion(messages=[])
+    finally:
+        execution_trace_id.reset(trace_token)
 
     records = [
         record for record in caplog.records
@@ -98,6 +103,7 @@ async def test_request_attempt_logs_safe_latency_metadata(
     assert all(record.operation == "chat_completion" for record in records)
     assert all(record.duration_ms >= 0 for record in records)
     assert all(record.request_id for record in records)
+    assert all(record.execution_id == "trace-test-id" for record in records)
     assert all(not hasattr(record, "prompt") for record in records)
     assert completions.calls == 2
 
