@@ -1,5 +1,5 @@
 name: Autobot Backend and Workspace CI
-# CI for authentication, Workspace OAuth, and approved operations (latest validation pass).
+# CI for authentication, Workspace OAuth, approved operations, and production image validation.
 
 on:
   push:
@@ -10,6 +10,7 @@ on:
   pull_request:
     branches:
       - master
+      - feat/phase-1-auth-foundation
 
 permissions:
   contents: read
