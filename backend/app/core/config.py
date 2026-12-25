@@ -50,6 +50,17 @@ class Settings(BaseSettings):
         description="Maximum UTF-8 bytes for a serialized tool result",
     )
 
+    max_conversation_messages: int = Field(
+        default=50,
+        ge=2,
+        description="Maximum number of messages sent in one LLM conversation request",
+    )
+    max_conversation_bytes: int = Field(
+        default=32768,
+        ge=1024,
+        description="Maximum UTF-8 bytes for serialized LLM conversation messages",
+    )
+
     # Persistence Configuration
     database_path: str = Field(default="data/autobot.db", description="SQLite database file path")
     database_busy_timeout_ms: int = Field(
