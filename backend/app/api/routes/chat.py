@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import traceback
 from typing import Annotated, Any, cast
 from uuid import uuid4
 
@@ -35,6 +36,7 @@ from app.repositories.idempotency_repository import (
     IdempotencyRepository,
     compute_request_hash,
 )
+from app.database.exceptions import PersistenceError
 
 logger = logging.getLogger(__name__)
 
@@ -106,10 +108,15 @@ async def chat(
     except HTTPException:
         raise
     except Exception as exc:
-        logger.exception("Unhandled error in chat endpoint: %s", str(exc))
+        logger.error(
+            "Unhandled error in chat endpoint (exception_type=%s)\n"
+            "Traceback (most recent call last):\n%s",
+            type(exc).__name__,
+            "".join(traceback.format_tb(exc.__traceback__)),
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=str(exc),
+            detail="Chat request could not be completed",
         ) from exc
 
 
@@ -138,9 +145,32 @@ async def _chat_handler(
         )
 
     conversation_id = body.get("conversation_id")
+    conversation = None
+
+    # Validate conversation existence and ownership BEFORE claiming the
+    # idempotency key when a conversation_id is supplied. This is a
+    # pre-execution check: if the conversation does not exist or is not
+    # owned by the caller, no external side effects have occurred and no
+    # idempotency key should be claimed. Performing this validation first
+    # ensures a 404 cannot leave a key stuck IN_PROGRESS.
+    #
+    # When no conversation_id is supplied, creation is deferred until after
+    # the idempotency key is claimed, so that the request hash (which uses
+    # the body's conversation_id, possibly None) stays stable across retries
+    # and a failed conversation creation can transition the key to FAILED.
+    if conversation_id is not None:
+        conversation = await conversation_repository.get_conversation(
+            conversation_id, owner_id=current_user.user_id
+        )
+        if conversation is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Conversation not found or not owned by you",
+            )
 
     # Idempotency: check if this exact request was already processed.
     key_claimed = False
+    is_retry = False
     if idempotency_key is not None:
         request_hash = compute_request_hash(
             "POST", "/api/v1/chat", {"message": message, "conversation_id": conversation_id}
@@ -177,6 +207,7 @@ async def _chat_handler(
                     # Key is now IN_PROGRESS and owned by this caller.
                     # Skip the claim() below and proceed to execute.
                     key_claimed = True
+                    is_retry = True
                 else:
                     # Another worker reclaimed it first; re-check for a
                     # completed cached response.
@@ -233,30 +264,39 @@ async def _chat_handler(
             key_claimed = True
 
     try:
-        # Load or create conversation.
-        if conversation_id is not None:
-            conversation = await conversation_repository.get_conversation(
-                conversation_id, owner_id=current_user.user_id
-            )
-            if conversation is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Conversation not found or not owned by you",
-                )
-        else:
+        # Create a conversation if none was supplied. This happens after the
+        # idempotency key has been claimed so that a creation failure can
+        # transition the key to FAILED instead of leaving it IN_PROGRESS.
+        if conversation is None:
             conversation = await conversation_repository.create_conversation(
                 owner_id=current_user.user_id
             )
             conversation_id = conversation.conversation_id
 
-        # Append user message to conversation.
-        conversation = await conversation_repository.append_message(
-            conversation_id=conversation_id,
-            owner_id=current_user.user_id,
-            role="user",
-            content=message,
-            expected_version=conversation.version,
-        )
+        # Append user message to conversation. On a retry (reclaimed after a
+        # confirmed-no-side-effect failure), the user message was already
+        # appended in the first attempt, so skip re-appending it to avoid
+        # duplicate conversation messages.
+        if is_retry and conversation.messages:
+            last = conversation.messages[-1]
+            if last.role == "user" and last.content == message:
+                pass  # User message already present from the first attempt.
+            else:
+                conversation = await conversation_repository.append_message(
+                    conversation_id=conversation_id,
+                    owner_id=current_user.user_id,
+                    role="user",
+                    content=message,
+                    expected_version=conversation.version,
+                )
+        else:
+            conversation = await conversation_repository.append_message(
+                conversation_id=conversation_id,
+                owner_id=current_user.user_id,
+                role="user",
+                content=message,
+                expected_version=conversation.version,
+            )
 
         # Resume eligible deferred READ + NONE calls from previous batches.
         # Deferred calls execute only after their associated approval batch
@@ -331,6 +371,11 @@ async def _chat_handler(
                 error_message="confirmed_no_side_effect",
             )
         raise
+    except HTTPException:
+        # Authentication, validation, and conflict errors raised before or
+        # during orchestration must not poison the idempotency key. Re-raise
+        # without marking the key as failed.
+        raise
     except Exception as exc:
         # Unexpected exception after the key was claimed: mark as failed with
         # the exception type as the error message. This prevents the record
@@ -344,81 +389,100 @@ async def _chat_handler(
             )
         raise
 
-    # Persist newly generated deferred calls from the orchestrator.
-    if result.deferred_calls:
-        conversation = await conversation_repository.update_deferred_calls(
+    try:
+        # Persist newly generated deferred calls from the orchestrator.
+        if result.deferred_calls:
+            conversation = await conversation_repository.update_deferred_calls(
+                conversation_id=conversation_id,
+                owner_id=current_user.user_id,
+                deferred_calls=result.deferred_calls,
+                expected_version=conversation.version,
+            )
+
+        # Persist orchestrator output to conversation.
+        # Append assistant message.
+        assistant_content = result.final_response
+        conversation = await conversation_repository.append_message(
             conversation_id=conversation_id,
             owner_id=current_user.user_id,
-            deferred_calls=result.deferred_calls,
+            role="assistant",
+            content=assistant_content,
             expected_version=conversation.version,
         )
 
-    # Persist orchestrator output to conversation.
-    # Append assistant message.
-    assistant_content = result.final_response
-    conversation = await conversation_repository.append_message(
-        conversation_id=conversation_id,
-        owner_id=current_user.user_id,
-        role="assistant",
-        content=assistant_content,
-        expected_version=conversation.version,
-    )
+        # Determine response type.
+        if result.status == "pending_approval":
+            response_type = "approval_required"
+        elif result.status == "max_iterations_reached":
+            response_type = "max_iterations_reached"
+        elif result.status == "error":
+            response_type = "failed"
+        else:
+            response_type = "completed"
 
-    # Determine response type.
-    if result.status == "pending_approval":
-        response_type = "approval_required"
-    elif result.status == "max_iterations_reached":
-        response_type = "max_iterations_reached"
-    elif result.status == "error":
-        response_type = "failed"
-    else:
-        response_type = "completed"
+        response_body: dict[str, Any] = {
+            "type": response_type,
+            "conversation_id": conversation_id,
+            "conversation_version": conversation.version,
+            "message": assistant_content,
+            "status": result.status,
+            "iterations": result.iterations,
+        }
 
-    response_body: dict[str, Any] = {
-        "type": response_type,
-        "conversation_id": conversation_id,
-        "conversation_version": conversation.version,
-        "message": assistant_content,
-        "status": result.status,
-        "iterations": result.iterations,
-    }
+        if result.pending_actions:
+            response_body["pending_approvals"] = [
+                {
+                    "approval_id": pa.approval_id,
+                    "tool_name": pa.tool_name,
+                    "arguments": pa.arguments,
+                    "permission": pa.permission,
+                    "approval_requirement": pa.approval_requirement,
+                    "reason": pa.reason,
+                }
+                for pa in result.pending_actions
+            ]
 
-    if result.pending_actions:
-        response_body["pending_approvals"] = [
-            {
-                "approval_id": pa.approval_id,
-                "tool_name": pa.tool_name,
-                "arguments": pa.arguments,
-                "permission": pa.permission,
-                "approval_requirement": pa.approval_requirement,
-                "reason": pa.reason,
-            }
-            for pa in result.pending_actions
-        ]
+        if result.tool_executions:
+            response_body["tool_executions"] = [
+                {
+                    "tool_name": te.tool_name,
+                    "arguments": te.arguments,
+                    "success": te.success,
+                    "result_data": te.result_data,
+                    "error": te.error,
+                }
+                for te in result.tool_executions
+            ]
 
-    if result.tool_executions:
-        response_body["tool_executions"] = [
-            {
-                "tool_name": te.tool_name,
-                "arguments": te.arguments,
-                "success": te.success,
-                "result_data": te.result_data,
-                "error": te.error,
-            }
-            for te in result.tool_executions
-        ]
+        if result.error:
+            response_body["error"] = result.error
 
-    if result.error:
-        response_body["error"] = result.error
-
-    # Mark idempotency key as completed with the response.
-    if idempotency_key is not None:
-        await idempotency_repository.complete(
-            key=idempotency_key,
-            owner_id=current_user.user_id,
-            request_hash=request_hash,
-            response=response_body,
-        )
+        # Mark idempotency key as completed with the response.
+        if idempotency_key is not None:
+            await idempotency_repository.complete(
+                key=idempotency_key,
+                owner_id=current_user.user_id,
+                request_hash=request_hash,
+                response=response_body,
+            )
+    except Exception as exc:
+        # Post-orchestration persistence failure: the orchestrator succeeded
+        # and external side effects may have occurred (deferred calls,
+        # conversation messages). Mark the key as ambiguous so it is NOT
+        # silently retried. Leave the conversation as-is; partial state is
+        # safer than duplicating side effects on retry.
+        if idempotency_key is not None:
+            try:
+                await idempotency_repository.fail(
+                    idempotency_key,
+                    current_user.user_id,
+                    request_hash,
+                    error_message=f"unexpected:{type(exc).__name__}",
+                )
+            except PersistenceError:
+                # Key may no longer be in_progress; leave as-is.
+                pass
+        raise
 
     return response_body
 

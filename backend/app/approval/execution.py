@@ -19,6 +19,7 @@ from app.approval.service import (
     resolve_tool_definition,
     revalidate_persisted_arguments,
 )
+from app.core.config import get_settings
 from app.core.exceptions import (
     ApprovalExpiredError,
     ApprovalNotFoundError,
@@ -35,7 +36,7 @@ from app.database.serialization import serialize_json
 from app.repositories.approval_repository import ApprovalRepository
 from app.repositories.audit_repository import AuditEventRecord, AuditRepository
 from app.repositories.execution_repository import ExecutionRepository
-from app.tools.base import BaseTool, ToolApproval, ToolPermission, ToolResult
+from app.tools.base import BaseTool, ToolApproval, ToolPermission, ToolResult, truncate_tool_result_data
 from app.tools.registry import ToolRegistry
 
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]+")
@@ -209,7 +210,8 @@ class ExecutionCoordinator:
 
         tool = resolved.tool
         try:
-            tool_result = await tool.execute(validated_arguments)
+            async with asyncio.timeout(float(get_settings().tool_execution_timeout_seconds)):
+                tool_result = await tool.execute(validated_arguments)
         except ConfirmedNoSideEffectError as exc:
             await self._raise_confirmed_failure(
                 approval,
@@ -264,6 +266,33 @@ class ExecutionCoordinator:
                 approval,
                 error="Tool returned an unrecognized result object; outcome is uncertain",
                 notes="Verify external side effects before attempting any retry.",
+                actor=actor,
+                now=normalize_now(now),
+                details=details,
+                cause=None,
+            )
+
+        # Apply universal tool-result size limit before storing
+        # or serializing. Tool arguments are never modified.
+        try:
+            truncated_data, truncated_error, _was_truncated = truncate_tool_result_data(
+                tool_result.data,
+                get_settings().max_tool_result_size_bytes,
+                success=tool_result.success,
+                error=tool_result.error,
+            )
+            if _was_truncated or truncated_error is not None:
+                tool_result = ToolResult(
+                    success=tool_result.success,
+                    data=truncated_data,
+                    error=truncated_error,
+                    confirmed_no_side_effect=tool_result.confirmed_no_side_effect,
+                )
+        except (TypeError, ValueError):
+            await self._raise_reconciliation(
+                approval,
+                error="Tool succeeded but returned a result that could not be serialized",
+                notes="The external action may have completed; reconcile manually without automatically retrying.",
                 actor=actor,
                 now=normalize_now(now),
                 details=details,

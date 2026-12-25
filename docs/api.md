@@ -424,6 +424,48 @@ Examples:
   request/response schemas, custom `ErrorResponse` models for `404`/`409`/`422`/`500`,
   query bounds, and bearer-token security for protected routes.
 
+## Google Workspace Integration
+
+Google Workspace authorization is separate from Google OIDC sign-in. The backend
+uses a user-scoped OAuth authorization-code flow with persistent, single-use state,
+PKCE (S256), encrypted credentials, and refresh-token handling.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `GET` | `/api/v1/integrations/google/auth` | Redirect the authenticated user to Google consent |
+| `POST` | `/api/v1/integrations/google/authorize` | Return a no-store authorization URL |
+| `GET` | `/api/v1/integrations/google/callback` | Validate state, exchange the code, and persist the connection |
+| `GET` | `/api/v1/integrations/google/connections` | List the current user's non-secret connection metadata |
+| `DELETE` | `/api/v1/integrations/google/connections/{connection_id}` | Revoke the current user's connection |
+
+Connection lookup and disconnection are owner-scoped. Refresh and access tokens are
+encrypted at rest; connection responses never return credentials. Disconnect marks
+the local connection revoked before attempting best-effort revocation at Google.
+
+The request-scoped agent registry exposes these Google tools for the authenticated
+Autobot user:
+
+- **Gmail:** `search_emails`, `get_email`, `get_email_thread`, `create_email_draft`.
+- **Calendar:** `list_calendar_events`, `get_calendar_event`,
+  `create_calendar_event`, `update_calendar_event`, `delete_calendar_event`.
+- **Sheets:** `list_spreadsheets`, `get_spreadsheet_metadata`,
+  `read_sheet_range`, `search_sheet_data`, `write_sheet_range`.
+
+Search/read operations execute without an approval prompt. Draft creation, Calendar
+event creation/update/deletion, and Sheets range writes are registered as
+`WRITE + HUMAN`; the approval engine must approve the exact persisted arguments
+before the tool is invoked. Gmail sending is deliberately not exposed: creating a
+draft does not send an email.
+
+List operations expose Google page tokens so the agent can continue through large
+mailboxes, calendars, and spreadsheet collections. The default Workspace consent
+requests Gmail read/compose, Calendar read/owned-event write, Drive spreadsheet
+metadata read, and Sheets read/write scopes. Existing
+connections that lack the Sheets write scope must reconnect and grant it before
+`write_sheet_range` can execute. OAuth consent, API enablement, and Google app
+verification/testing status depend on the external Google Cloud project and are
+not established by mocked CI tests.
+
 ## Current Scope and Limitations
 
 - **Authentication is enabled.** Protected routes validate JWT bearer tokens and
@@ -434,9 +476,7 @@ Examples:
   persists owner-scoped conversations, supports the optional `Idempotency-Key`
   header, and returns pending approval metadata. The frontend retrieves persisted
   conversation history through `GET /api/v1/chat/{conversation_id}`.
-- **Google Workspace backend integration is distinct from frontend UX.** OAuth
-  routes and Workspace tool integrations exist in the backend; a complete browser
-  connection/status experience in the Streamlit frontend is not yet delivered.
+- **Google Workspace operations are backend-integrated.** Authenticated OAuth connection management and per-user Gmail, Calendar, and Sheets tools are available to the agent. The Streamlit connection-management UX remains a separate frontend task.
 - **No frontend database access.** The Streamlit application communicates only
   through the HTTP API. Persistence and lifecycle policy remain backend-owned.
 - **No automatic retries or crash recovery for an approval in `executing`.**

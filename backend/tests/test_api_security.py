@@ -224,6 +224,7 @@ class TestOpenAPIContract:
             "/api/v1/auth/me",
             "/api/v1/auth/logout",
             "/api/v1/auth/token",
+            "/api/v1/auth/exchange",
             "/api/v1/chat",
             "/api/v1/chat/{conversation_id}",
             "/api/v1/health",
@@ -234,7 +235,10 @@ class TestOpenAPIContract:
             "/api/v1/approvals/{approval_id}/reject",
             "/api/v1/approvals/{approval_id}/execute",
             "/api/v1/integrations/google/auth",
+            "/api/v1/integrations/google/authorize",
             "/api/v1/integrations/google/callback",
+            "/api/v1/integrations/google/connections",
+            "/api/v1/integrations/google/connections/{connection_id}",
         }
 
         create_operation = paths["/api/v1/approvals"]["post"]

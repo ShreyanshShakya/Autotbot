@@ -1,13 +1,22 @@
 """LLM client for OpenRouter integration."""
 
+import asyncio
+import logging
+import time
 from typing import Any
+from uuid import uuid4
 
-from openai import AsyncOpenAI
+import httpx
+from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 from pydantic import BaseModel
 
+from app.agent.trace_context import execution_trace_id
 from app.core.config import Settings, get_settings
 from app.core.exceptions import ConfigurationError, LLMError
+from app.core.http_client import make_async_client
 from app.tools.registry import get_registry
+
+logger = logging.getLogger(__name__)
 
 
 class LLMMessage(BaseModel):
@@ -40,6 +49,7 @@ class LLMClient:
     def __init__(self, settings: Settings | None = None) -> None:
         self._settings = settings or get_settings()
         self._client: AsyncOpenAI | None = None
+        self._http_client: httpx.AsyncClient | None = None
 
     @property
     def client(self) -> AsyncOpenAI:
@@ -52,8 +62,24 @@ class LLMClient:
             self._client = AsyncOpenAI(
                 api_key=self._settings.openrouter_api_key,
                 base_url=self._settings.openrouter_base_url,
+                http_client=self._get_http_client(),
+                max_retries=0,
             )
         return self._client
+
+    def _get_http_client(self) -> httpx.AsyncClient:
+        if self._http_client is None:
+            self._http_client = make_async_client(
+                timeout=float(self._settings.llm_request_timeout_seconds)
+            )
+        return self._http_client
+
+    async def close(self) -> None:
+        """Close the explicitly supplied httpx client (OpenAI does not own it)."""
+        if self._http_client is not None:
+            await self._http_client.aclose()
+            self._http_client = None
+        self._client = None
 
     def is_configured(self) -> bool:
         """Check if client is configured with credentials."""
@@ -117,8 +143,67 @@ class LLMClient:
                 params["tools"] = tools
                 params["tool_choice"] = tool_choice
 
-            # Make API call
-            response = await self.client.chat.completions.create(**params)
+            # LLM requests are stateless from Autobot's perspective. Retry only
+            # transport failures and explicitly transient HTTP statuses; never
+            # retry authentication, validation, or other permanent API errors.
+            response = None
+            max_retries = self._settings.llm_retry_attempts
+            request_id = uuid4().hex
+            for attempt in range(max_retries + 1):
+                attempt_started = time.perf_counter()
+                outcome = "cancelled"
+                status_code = None
+                backoff_seconds = 0.0
+                try:
+                    response = await self.client.chat.completions.create(**params)
+                    outcome = "success"
+                    break
+                except Exception as exc:
+                    status_code = getattr(exc, "status_code", None)
+                    if attempt >= max_retries or not self._is_retryable_error(exc):
+                        outcome = "failed"
+                        status_text = f", HTTP {status_code}" if status_code is not None else ""
+                        raise LLMError(
+                            f"LLM request failed ({type(exc).__name__}{status_text})"
+                        ) from exc
+
+                    outcome = "retrying"
+                    delay = min(
+                        self._settings.llm_retry_backoff_seconds * (2 ** attempt),
+                        2.0,
+                    )
+                    backoff_seconds = delay
+                    logger.warning(
+                        "Retryable LLM request failure (%s); retry %d/%d in %.2fs",
+                        type(exc).__name__,
+                        attempt + 1,
+                        max_retries,
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+                finally:
+                    logger.info(
+                        "LLM request attempt completed",
+                        extra={
+                            "request_id": request_id,
+                            "execution_id": execution_trace_id.get(),
+                            "operation": "chat_completion",
+                            "attempt": attempt + 1,
+                            "outcome": outcome,
+                            "duration_ms": round(
+                                max(
+                                    0.0,
+                                    time.perf_counter() - attempt_started - backoff_seconds,
+                                ) * 1000,
+                                2,
+                            ),
+                            "backoff_ms": round(backoff_seconds * 1000, 2),
+                            "http_status": status_code,
+                        },
+                    )
+
+            if response is None:
+                raise LLMError("LLM request failed without a response")
 
             # Parse response
             choice = response.choices[0]
@@ -154,8 +239,22 @@ class LLMClient:
                 ),
             )
 
+        except LLMError:
+            raise
         except Exception as e:
-            raise LLMError(f"LLM request failed: {e}") from e
+            # Provider exception messages can contain request/response details.
+            # Keep public errors bounded and avoid leaking those payloads.
+            raise LLMError(f"LLM request failed ({type(e).__name__})") from e
+
+    @staticmethod
+    def _is_retryable_error(exc: Exception) -> bool:
+        """Return true only for transient transport or HTTP failures."""
+        if isinstance(exc, APIConnectionError):
+            return True
+        if isinstance(exc, APIStatusError):
+            status_code = exc.status_code
+            return status_code in {408, 409, 429} or status_code >= 500
+        return False
 
     async def chat_completion_with_tools(
         self,

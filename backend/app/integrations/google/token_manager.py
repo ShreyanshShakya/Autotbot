@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 
 from app.core.config import Settings
+from app.core.http_client import make_async_client
 from app.database.serialization import utc_now
 from app.integrations.google.credentials import GoogleCredentialManager
 from app.integrations.google.exceptions import (
@@ -38,6 +39,24 @@ _REFRESH_WINDOW_SECONDS = 300
 
 class TokenManagerError(Exception):
     """Base exception for token manager errors."""
+
+
+_SCOPE_IMPLICATIONS: dict[str, frozenset[str]] = {
+    "https://www.googleapis.com/auth/spreadsheets": frozenset(
+        {"https://www.googleapis.com/auth/spreadsheets.readonly"}
+    ),
+}
+
+
+def _scope_is_granted(required_scope: str, granted_scopes: set[str]) -> bool:
+    """Check exact scope grants plus documented broader-scope implications."""
+    if required_scope in granted_scopes:
+        return True
+    return any(
+        required_scope in implied_scopes
+        for granted_scope, implied_scopes in _SCOPE_IMPLICATIONS.items()
+        if granted_scope in granted_scopes
+    )
 
 
 class TokenManager:
@@ -58,15 +77,14 @@ class TokenManager:
         self._settings = settings
         self._credential_manager = credential_manager
         self._connection_repository = connection_repository
-        self._http_client = http_client or httpx.AsyncClient(
-            timeout=settings.google_api_timeout_seconds
-        )
+        self._http_client = http_client or make_async_client(timeout=settings.google_api_timeout_seconds)
         self._refresh_locks: dict[str, asyncio.Lock] = {}
 
     async def get_valid_credentials(
         self,
         user_id: str,
         google_account_id: str | None = None,
+        required_scopes: tuple[str, ...] = (),
     ) -> dict[str, Any]:
         """Retrieve valid (non-expired) credentials for a user.
 
@@ -97,6 +115,16 @@ class TokenManager:
                 connection_id=connection.id,
             )
 
+        granted_scopes = connection.scope_set()
+        missing_scopes = {
+            scope for scope in required_scopes if not _scope_is_granted(scope, granted_scopes)
+        }
+        if missing_scopes:
+            raise TokenManagerError(
+                "Google connection is missing required OAuth scopes",
+                {"connection_id": connection.id, "missing_scopes": sorted(missing_scopes)},
+            )
+
         credentials = self._credential_manager.decrypt(connection.encrypted_credentials)
 
         # Check if token needs refresh
@@ -118,14 +146,33 @@ class TokenManager:
         else:
             connections = await self._connection_repository.list_by_user(user_id)
             if not connections:
-                raise GoogleConnectionNotFoundError(
-                    "none",
-                    details={
-                        "message": f"No Google connection found for user '{user_id}'",
-                        "user_id": user_id,
-                    },
+                # Keep revoked rows out of normal selection, but distinguish a
+                # revoked account from a user who has never connected.
+                historical = await self._connection_repository.list_by_user(
+                    user_id, include_revoked=True
                 )
-            if len(connections) > 1:
+                if len(historical) == 1:
+                    connection = historical[0]
+                elif len(historical) > 1:
+                    raise GoogleConnectionNotFoundError(
+                        "multiple",
+                        details={
+                            "message": (
+                                f"Multiple Google connections found for user '{user_id}'; "
+                                "please specify google_account_id"
+                            ),
+                            "user_id": user_id,
+                        },
+                    )
+                else:
+                    raise GoogleConnectionNotFoundError(
+                        "none",
+                        details={
+                            "message": f"No Google connection found for user '{user_id}'",
+                            "user_id": user_id,
+                        },
+                    )
+            elif len(connections) > 1:
                 raise GoogleConnectionNotFoundError(
                     "multiple",
                     details={
@@ -136,7 +183,8 @@ class TokenManager:
                         "user_id": user_id,
                     },
                 )
-            connection = connections[0]
+            else:
+                connection = connections[0]
 
         if connection is None:
             raise GoogleConnectionNotFoundError(
@@ -289,7 +337,12 @@ class TokenManager:
 
         # Encrypt and persist atomically
         encrypted = self._credential_manager.encrypt(new_credentials)
-        granted_scopes = new_credentials.get("scope", connection.granted_scopes)
+        scope_value = new_credentials.get("scope", "")
+        granted_scopes = (
+            ",".join(sorted(scope.strip() for scope in scope_value.split() if scope.strip()))
+            if isinstance(scope_value, str) and scope_value
+            else connection.granted_scopes
+        )
 
         await self._connection_repository.update_credentials(
             connection_id=connection.id,

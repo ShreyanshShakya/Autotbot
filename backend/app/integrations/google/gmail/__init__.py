@@ -3,6 +3,7 @@
 from app.integrations.google.gmail.tools import (
     CreateEmailDraftTool,
     GetEmailTool,
+    GetEmailThreadTool,
     SearchEmailsTool,
 )
 

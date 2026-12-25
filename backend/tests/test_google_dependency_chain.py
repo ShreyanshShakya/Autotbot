@@ -41,10 +41,14 @@ GOOGLE_TOOL_NAMES = {
     "search_sheet_data",
     "search_emails",
     "get_email",
+    "get_email_thread",
     "create_email_draft",
     "list_calendar_events",
     "get_calendar_event",
     "create_calendar_event",
+    "update_calendar_event",
+    "delete_calendar_event",
+    "write_sheet_range",
 }
 
 

@@ -308,11 +308,14 @@ async def oidc_callback(
             state,
             browser_binding_id=browser_binding_id,
         )
-    except (GoogleOAuthStateError, GoogleOAuthTokenError):
+    except (GoogleOAuthStateError, GoogleOAuthTokenError) as exc:
         # Expected authentication failures (invalid state, nonce mismatch,
         # bad token, etc.) return a safe generic 400. Log sanitized
         # details server-side; never echo codes or tokens.
-        logger.warning("OIDC callback authentication failed")
+        logger.warning(
+            "OIDC callback authentication failed; exception_type=%s",
+            type(exc).__name__,
+        )
         response = JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
             content={"detail": "Authentication failed"},

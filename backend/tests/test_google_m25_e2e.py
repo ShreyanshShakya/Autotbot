@@ -178,7 +178,14 @@ def _make_connection(
         google_account_id=google_account_id or f"google-account-{user_id[-6:]}",
         google_email="user@example.com",
         encrypted_credentials="encrypted-payload",
-        granted_scopes="https://www.googleapis.com/auth/spreadsheets.readonly",
+        granted_scopes=(
+            "https://www.googleapis.com/auth/spreadsheets,"
+            "https://www.googleapis.com/auth/drive.metadata.readonly,"
+            "https://www.googleapis.com/auth/gmail.readonly,"
+            "https://www.googleapis.com/auth/gmail.compose,"
+            "https://www.googleapis.com/auth/calendar.readonly,"
+            "https://www.googleapis.com/auth/calendar.events.owned"
+        ),
         status=status,
         token_expiry=token_expiry,
     )

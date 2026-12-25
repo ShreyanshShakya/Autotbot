@@ -17,6 +17,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -51,6 +52,7 @@ def _make_rs256_id_token(
     audience: str | list[str] = "test-client-id",
     expired: bool = False,
     azp: str | None = None,
+    at_hash: str | None = None,
     private_key_pem: str | None = None,
 ) -> tuple[str, str | None]:
     """Build an RS256-signed ID token with a real RSA key."""
@@ -85,6 +87,8 @@ def _make_rs256_id_token(
         payload["nonce"] = nonce
     if azp is not None:
         payload["azp"] = azp
+    if at_hash is not None:
+        payload["at_hash"] = at_hash
 
     token = jose_jwt.encode(payload, private_key_pem, algorithm="RS256", headers={"kid": "test-kid-001"})
     return token, private_key_pem
@@ -269,9 +273,9 @@ class TestGoogleOIDCServiceAuthorizationUrl:
 
         assert "https://accounts.google.com/o/oauth2/v2/auth?" in url
         assert "response_type=code" in url
-        assert "scope=openid email" in url
+        assert "scope=openid+email" in url
         assert "client_id=test-client-id" in url
-        assert "redirect_uri=http://localhost:8000/auth/google/callback" in url
+        assert "redirect_uri=http%3A%2F%2Flocalhost%3A8000%2Fauth%2Fgoogle%2Fcallback" in url
         assert "state=" in url
         assert "nonce=" in url
         assert "access_type" not in url
@@ -282,7 +286,11 @@ class TestGoogleOIDCServiceAuthorizationUrl:
         assert len(cookie_name) > len("oauth_binding_")
 
     def test_build_authorization_url_requires_configuration(self) -> None:
-        settings = Settings(app_env="development")  # no OIDC credentials
+        settings = Settings(
+            app_env="development",
+            google_oidc_client_id="",
+            google_oidc_client_secret="",
+        )
         service = GoogleOIDCService(settings)
         assert not service.is_configured
         with pytest.raises(GoogleOAuthError, match="not configured"):
@@ -332,6 +340,50 @@ class TestGoogleOIDCServiceIDTokenVerification:
 
         assert payload["sub"] == "google-sub-0000000000000001"
         assert payload["email"] == "user@example.com"
+
+
+    @pytest.mark.asyncio
+    async def test_valid_at_hash_is_accepted(self) -> None:
+        import hashlib
+        from jose.jwt import calculate_at_hash
+        settings = self._make_settings()
+        service = GoogleOIDCService(settings)
+        access_token = "test-access-token-001"
+        at_hash = calculate_at_hash(access_token, hashlib.sha256)
+        id_token, private_key_pem = _make_rs256_id_token(at_hash=at_hash)
+        jwks = _make_jwks_response(private_key_pem)
+        with patch.object(service._http_client, "get", new=AsyncMock()) as mock_get:
+            mock_get.return_value = MagicMock(status_code=200)
+            mock_get.return_value.json.return_value = jwks
+            payload = await service._verify_id_token(id_token, access_token=access_token)
+        assert payload["at_hash"] == at_hash
+
+    @pytest.mark.asyncio
+    async def test_invalid_at_hash_is_rejected(self) -> None:
+        settings = self._make_settings()
+        service = GoogleOIDCService(settings)
+        id_token, private_key_pem = _make_rs256_id_token(at_hash="invalid-at-hash-value")
+        jwks = _make_jwks_response(private_key_pem)
+        with patch.object(service._http_client, "get", new=AsyncMock()) as mock_get:
+            mock_get.return_value = MagicMock(status_code=200)
+            mock_get.return_value.json.return_value = jwks
+            with pytest.raises(GoogleOAuthTokenError, match="claim verification failed"):
+                await service._verify_id_token(id_token, access_token="test-access-token-001")
+
+    @pytest.mark.asyncio
+    async def test_at_hash_without_access_token_is_rejected_safely(self) -> None:
+        import hashlib
+        from jose.jwt import calculate_at_hash
+        settings = self._make_settings()
+        service = GoogleOIDCService(settings)
+        at_hash = calculate_at_hash("test-access-token-001", hashlib.sha256)
+        id_token, private_key_pem = _make_rs256_id_token(at_hash=at_hash)
+        jwks = _make_jwks_response(private_key_pem)
+        with patch.object(service._http_client, "get", new=AsyncMock()) as mock_get:
+            mock_get.return_value = MagicMock(status_code=200)
+            mock_get.return_value.json.return_value = jwks
+            with pytest.raises(GoogleOAuthTokenError, match="claim verification failed"):
+                await service._verify_id_token(id_token)
 
     @pytest.mark.asyncio
     async def test_wrong_issuer_is_rejected(self) -> None:
@@ -747,7 +799,7 @@ class TestEndpointAuthRoutes:
         assert response.status_code == 302
         assert "accounts.google.com" in response.headers["location"]
         assert "response_type=code" in response.headers["location"]
-        assert "scope=openid%20email" in response.headers["location"]
+        assert "scope=openid+email" in response.headers["location"]
         cookie_name = get_binding_cookie_name(
             client.cookies.get(list(client.cookies.keys())[0]) if client.cookies else ""
         )
@@ -768,7 +820,8 @@ class TestEndpointAuthRoutes:
             google_oauth_client_secret="prod-client-secret-1234567890abcdef",
             google_oauth_redirect_uri="https://example.com/auth/google/callback",
             auth_secret_key="strong-prod-secret-key-that-is-at-least-32-chars",
-            google_credential_encryption_key="strong-prod-encryption-key-1234567890abcdef",
+            google_credential_encryption_key=Fernet.generate_key().decode(),
+            auth_frontend_url="https://example.com",
         )
         app = create_app(settings=settings)
         with TestClient(app, raise_server_exceptions=False) as test_client:

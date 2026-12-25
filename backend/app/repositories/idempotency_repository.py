@@ -113,15 +113,29 @@ class IdempotencyRepository(BaseRepository):
         expires_at = deserialize_timestamp(row["expires_at"])
         status = row["status"]
         if expires_at is not None and expires_at <= now:
-            # Expired: delete and return None
-            try:
-                async with self._database.transaction(immediate=True) as connection:
-                    await connection.execute(
-                        "DELETE FROM idempotency_keys WHERE key = ?",
-                        (key,),
-                    )
-            except sqlite3.Error:
-                pass
+            # Expired: only completed records are safe to remove from the cache.
+            # In-progress and failed records must remain blocked so that a TTL
+            # expiry alone never makes an uncertain or ambiguous execution
+            # retryable. Deletion is scoped to this owner's record only.
+            if status == _IDEMPOTENCY_STATUS_COMPLETED:
+                try:
+                    async with self._database.transaction(immediate=True) as connection:
+                        await connection.execute(
+                            """
+                            DELETE FROM idempotency_keys
+                            WHERE key = ? AND owner_id = ? AND request_hash = ?
+                              AND status = ? AND expires_at = ?
+                            """,
+                            (
+                                key,
+                                owner_id,
+                                request_hash,
+                                _IDEMPOTENCY_STATUS_COMPLETED,
+                                row["expires_at"],
+                            ),
+                        )
+                except sqlite3.Error:
+                    pass
             return None
 
         if status != _IDEMPOTENCY_STATUS_COMPLETED:
@@ -165,7 +179,31 @@ class IdempotencyRepository(BaseRepository):
             return None
 
         expires_at = deserialize_timestamp(row["expires_at"])
+        status = row["status"]
         if expires_at is not None and expires_at <= utc_now():
+            # Expired COMPLETED records are safe to remove from the cache.
+            # IN_PROGRESS and FAILED records must remain blocked so that a
+            # TTL expiry alone never makes an uncertain or ambiguous
+            # execution retryable. Deletion is scoped to this owner's record.
+            if status == _IDEMPOTENCY_STATUS_COMPLETED:
+                try:
+                    async with self._database.transaction(immediate=True) as connection:
+                        await connection.execute(
+                            """
+                            DELETE FROM idempotency_keys
+                            WHERE key = ? AND owner_id = ? AND request_hash = ?
+                              AND status = ? AND expires_at = ?
+                            """,
+                            (
+                                key,
+                                owner_id,
+                                row["request_hash"],
+                                _IDEMPOTENCY_STATUS_COMPLETED,
+                                row["expires_at"],
+                            ),
+                        )
+                except sqlite3.Error:
+                    pass
             return None
 
         return {
@@ -215,9 +253,11 @@ class IdempotencyRepository(BaseRepository):
                     ),
                 )
                 if cursor.rowcount != 1:
-                    # Key was already completed or doesn't belong to us;
-                    # that's fine - another caller already stored the result.
-                    pass
+                    # No matching in-progress record to complete: the key was
+                    # already completed, failed, or reclaimed by another caller.
+                    raise PersistenceError(
+                        "Failed to complete idempotency key: no matching in-progress record"
+                    )
         except sqlite3.Error as exc:
             raise PersistenceError("Failed to complete idempotency key") from exc
 
@@ -262,7 +302,11 @@ class IdempotencyRepository(BaseRepository):
                     ),
                 )
                 if cursor.rowcount != 1:
-                    pass
+                    # No matching in-progress record to fail: the key was
+                    # already completed, failed, or reclaimed by another caller.
+                    raise PersistenceError(
+                        "Failed to fail idempotency key: no matching in-progress record"
+                    )
         except sqlite3.Error as exc:
             raise PersistenceError("Failed to fail idempotency key") from exc
 
@@ -294,6 +338,7 @@ class IdempotencyRepository(BaseRepository):
         """
         now = utc_now()
         expires_text = serialize_timestamp(now + timedelta(seconds=ttl_seconds))
+        now_text = serialize_timestamp(now)
         try:
             async with self._database.transaction(immediate=True) as connection:
                 cursor = await connection.execute(
@@ -303,6 +348,7 @@ class IdempotencyRepository(BaseRepository):
                     WHERE key = ? AND owner_id = ? AND request_hash = ?
                       AND status = ?
                       AND error_message = ?
+                      AND expires_at > ?
                     """,
                     (
                         _IDEMPOTENCY_STATUS_PENDING,
@@ -312,6 +358,7 @@ class IdempotencyRepository(BaseRepository):
                         request_hash,
                         _IDEMPOTENCY_STATUS_FAILED,
                         "confirmed_no_side_effect",
+                        now_text,
                     ),
                 )
                 return cursor.rowcount == 1

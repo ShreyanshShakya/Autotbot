@@ -1,5 +1,6 @@
 """Tests for tool registry and base tool interface."""
 
+import json
 from typing import Any
 
 import pytest
@@ -12,6 +13,7 @@ from app.tools.base import (
     ToolPermission,
     ToolResult,
     ToolSchema,
+    truncate_tool_result_data,
 )
 from app.tools.registry import ToolRegistry, get_registry, set_registry
 
@@ -349,6 +351,54 @@ class TestToolSchema:
 
         assert schema.permission == ToolPermission.ADMIN
         assert schema.approval == ToolApproval.AUTO
+
+
+class TestToolResultTruncation:
+    """Tests for bounded serialization of tool results."""
+
+    def test_oversized_error_is_truncated_without_wrapping_fitting_data(self) -> None:
+        data = {"status": "ok", "count": 3}
+        max_bytes = 128
+
+        truncated_data, truncated_error, was_truncated = truncate_tool_result_data(
+            data,
+            max_bytes,
+            success=False,
+            error="provider detail " * 100,
+        )
+
+        response = {
+            "success": False,
+            "data": truncated_data,
+            "error": truncated_error,
+        }
+        assert truncated_data == data
+        assert truncated_error is not None
+        assert len(truncated_error) < len("provider detail " * 100)
+        assert was_truncated is True
+        assert len(
+            json.dumps(
+                response,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            ).encode("utf-8")
+        ) <= max_bytes
+
+    def test_fitting_error_and_data_are_returned_unchanged(self) -> None:
+        data = {"status": "ok"}
+        error = "brief error"
+
+        truncated_data, truncated_error, was_truncated = truncate_tool_result_data(
+            data,
+            256,
+            success=False,
+            error=error,
+        )
+
+        assert truncated_data == data
+        assert truncated_error == error
+        assert was_truncated is False
 
 
 class TestToolResult:

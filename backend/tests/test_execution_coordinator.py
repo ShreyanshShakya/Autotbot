@@ -24,6 +24,7 @@ from app.approval.models import (
     ExecutionStatus,
 )
 from app.approval.service import ApprovalService
+from app.core.config import Settings
 from app.core.exceptions import (
     ApprovalExpiredError,
     ApprovalNotFoundError,
@@ -1915,3 +1916,47 @@ class TestRestartBehavior:
             ]
         finally:
             await restarted_db.close()
+
+
+class TestExecutionTimeoutRecovery:
+    @pytest.mark.asyncio
+    async def test_approved_write_timeout_requires_reconciliation_and_is_not_retried(
+        self,
+        database: Database,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        harness = _harness(database)
+
+        async def slow_write(_arguments: dict[str, Any]) -> None:
+            await asyncio.sleep(2)
+
+        harness.tool.execution_hook = slow_write
+        monkeypatch.setattr(
+            "app.approval.execution.get_settings",
+            lambda: Settings(tool_execution_timeout_seconds=1),
+        )
+        approved = await _approved(harness)
+
+        with pytest.raises(ReconciliationRequiredError) as exc_info:
+            await harness.coordinator.execute(
+                approved.id,
+                actor="worker-timeout",
+                now=BASE_TIME + timedelta(minutes=1),
+            )
+        # The public error message is intentionally generic; the original
+        # timeout remains available as the chained cause for diagnostics.
+        assert isinstance(exc_info.value.__cause__, TimeoutError)
+
+        loaded = await harness.approvals.get_by_id(approved.id)
+        assert loaded is not None
+        assert loaded.status == ApprovalStatus.REQUIRES_RECONCILIATION
+        assert harness.tool.invocations == 1
+        with pytest.raises(InvalidStateTransitionError):
+            await harness.coordinator.execute(
+                approved.id,
+                actor="worker-retry",
+                now=BASE_TIME + timedelta(minutes=2),
+            )
+        assert harness.tool.invocations == 1
+        events = await harness.audits.get_events_by_approval_id(approved.id)
+        assert events[-1].event_type == "reconciliation_required"

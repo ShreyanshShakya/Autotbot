@@ -18,11 +18,14 @@ from __future__ import annotations
 import base64
 import secrets
 import time
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from urllib.parse import urlencode
 
 import httpx
 
 from app.core.config import Settings
+from app.core.http_client import make_async_client
 from app.integrations.google.credentials import GoogleCredentialManager
 from app.integrations.google.exceptions import (
     GoogleOAuthError,
@@ -32,13 +35,22 @@ from app.integrations.google.exceptions import (
 )
 from app.integrations.google.models import GoogleConnection, GoogleConnectionStatus
 from app.integrations.google.repository import GoogleConnectionRepository
+from app.integrations.google.state_repository import GoogleOAuthStateRepository
 
 GOOGLE_AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
-GOOGLE_USERINFO_ENDPOINT = "https://www.googleapis.com/oauth2/v2/userinfo"
+GOOGLE_USERINFO_ENDPOINT = "https://openidconnect.googleapis.com/v1/userinfo"
 
 # State token TTL: 10 minutes
 _STATE_TTL_SECONDS = 600
+_SCOPE_ALIASES = {
+    "email": "https://www.googleapis.com/auth/userinfo.email",
+}
+
+
+def _normalize_scope(scope: str) -> str:
+    """Normalize equivalent Google OAuth scope spellings for comparison."""
+    return _SCOPE_ALIASES.get(scope, scope)
 
 
 class OAuthStateStore:
@@ -100,12 +112,14 @@ class GoogleOAuthService:
         credential_manager: GoogleCredentialManager,
         connection_repository: GoogleConnectionRepository | None = None,
         state_store: OAuthStateStore | None = None,
+        state_repository: GoogleOAuthStateRepository | None = None,
     ) -> None:
         self._settings = settings
         self._credential_manager = credential_manager
         self._connection_repository = connection_repository
         self._state_store = state_store or OAuthStateStore()
-        self._http_client = httpx.AsyncClient(timeout=settings.google_api_timeout_seconds)
+        self._state_repository = state_repository
+        self._http_client = make_async_client(timeout=settings.google_api_timeout_seconds)
 
     @property
     def is_configured(self) -> bool:
@@ -155,12 +169,28 @@ class GoogleOAuthService:
             "state": state,
         }
 
-        query_parts = []
-        for key, value in params.items():
-            query_parts.append(f"{key}={value}")
-        query = "&".join(query_parts)
+        return f"{GOOGLE_AUTHORIZATION_ENDPOINT}?{urlencode(params)}"
 
-        return f"{GOOGLE_AUTHORIZATION_ENDPOINT}?{query}"
+    async def build_authorization_url_persistent(self, user_id: str) -> str:
+        """Build an authorization URL backed by persistent state and PKCE."""
+        if not self.is_configured:
+            raise GoogleOAuthError("Google OAuth is not configured")
+        if self._state_repository is None:
+            raise GoogleOAuthError("Persistent OAuth state storage is not initialized")
+        state, _verifier, challenge = await self._state_repository.issue(user_id)
+        params = {
+            "client_id": self._settings.google_oauth_client_id,
+            "redirect_uri": self._settings.google_oauth_redirect_uri,
+            "scope": " ".join(self.scopes),
+            "response_type": "code",
+            "access_type": "offline",
+            "prompt": "consent",
+            "include_granted_scopes": "true",
+            "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }
+        return f"{GOOGLE_AUTHORIZATION_ENDPOINT}?{urlencode(params)}"
 
     async def handle_callback(
         self,
@@ -188,13 +218,20 @@ class GoogleOAuthService:
             GoogleScopeError: If required scopes are not granted.
         """
         # Validate state (CSRF protection) - fail closed
-        user_id = self._state_store.validate_and_consume(state)
+        if self._state_repository is not None:
+            consumed = await self._state_repository.consume(state)
+            if consumed is None:
+                raise GoogleOAuthStateError("OAuth state is invalid, expired, or already used")
+            user_id, code_verifier = consumed
+        else:
+            user_id = self._state_store.validate_and_consume(state)
+            code_verifier = None
 
         if self._connection_repository is None:
             raise GoogleOAuthError("Connection repository is not initialized")
 
         # Exchange authorization code for tokens
-        token_data = await self._exchange_code(code, redirect_uri)
+        token_data = await self._exchange_code(code, redirect_uri, code_verifier)
 
         # Get Google account identity
         access_token = token_data["access_token"]
@@ -203,14 +240,30 @@ class GoogleOAuthService:
         google_account_id, google_email = await self._get_user_info(access_token, id_token)
 
         # Validate granted scopes
-        granted_scopes = token_data.get("scope", "")
-        granted_scope_set = {s.strip() for s in granted_scopes.split() if s.strip()}
+        granted_scope_value = token_data.get("scope")
+        if granted_scope_value is None:
+            # Google may omit scope when it is identical to the requested scope.
+            granted_scope_value = " ".join(self.scopes)
+        granted_scope_set = {
+            scope.strip() for scope in granted_scope_value.split() if scope.strip()
+        }
+        granted_scopes = ",".join(sorted(granted_scope_set))
         required_scopes = set(self.scopes)
-        if not required_scopes.issubset(granted_scope_set):
-            missing = required_scopes - granted_scope_set
+        normalized_granted_scopes = {
+            _normalize_scope(scope) for scope in granted_scope_set
+        }
+        normalized_required_scopes = {
+            _normalize_scope(scope) for scope in required_scopes
+        }
+        if not normalized_required_scopes.issubset(normalized_granted_scopes):
+            missing = normalized_required_scopes - normalized_granted_scopes
             raise GoogleScopeError(
                 f"Required OAuth scopes not granted: {', '.join(sorted(missing))}",
-                {"missing_scopes": sorted(missing)},
+                {
+                    "missing_scopes": sorted(missing),
+                    "granted_scopes": sorted(granted_scope_set),
+                    "required_scopes": sorted(required_scopes),
+                },
             )
 
         # Encrypt and persist credentials
@@ -219,46 +272,68 @@ class GoogleOAuthService:
             "refresh_token": token_data.get("refresh_token"),
             "token_type": token_data.get("token_type"),
             "expires_in": token_data.get("expires_in"),
-            "scope": granted_scopes,
+            "scope": " ".join(sorted(granted_scope_set)),
         }
-
-        encrypted = self._credential_manager.encrypt(credentials_payload)
 
         # Calculate token expiry
         expires_in = token_data.get("expires_in")
         token_expiry = None
         if expires_in is not None:
-            from datetime import UTC, datetime, timedelta
-
             token_expiry = datetime.now(UTC) + timedelta(seconds=int(expires_in))
 
         # Check if connection already exists for this Google account
         existing = await self._connection_repository.get_by_google_account(
             google_account_id, user_id=user_id
         )
+        refresh_token = token_data.get("refresh_token")
+        if existing is not None and not refresh_token and existing.encrypted_credentials:
+            previous_credentials = self._credential_manager.decrypt(
+                existing.encrypted_credentials
+            )
+            refresh_token = previous_credentials.get("refresh_token")
+        if not isinstance(refresh_token, str) or not refresh_token:
+            raise GoogleOAuthTokenError(
+                "Google did not provide a refresh token; reconnect with offline "
+                "consent enabled"
+            )
+        credentials_payload["refresh_token"] = refresh_token
+        encrypted = self._credential_manager.encrypt(credentials_payload)
 
-        if existing is not None:
-            # Update existing connection
-            connection = await self._connection_repository.update_credentials(
-                connection_id=existing.id,
-                user_id=user_id,
-                encrypted_credentials=encrypted,
-                granted_scopes=granted_scopes,
-                token_expiry=token_expiry,
-                status=GoogleConnectionStatus.CONNECTED,
+        if existing is None:
+            user_connections = await self._connection_repository.list_by_user(user_id)
+            if any(
+                item.status != GoogleConnectionStatus.REVOKED
+                and item.google_account_id != google_account_id
+                for item in user_connections
+            ):
+                raise GoogleOAuthError(
+                    "Only one active Google Workspace account is supported per Autobot user. "
+                    "Disconnect the existing account before connecting another."
+                )
+
+        # Transactional upsert; cross-user transfer only from explicitly
+        # configured stale dev/test owners, never silently.
+        connection = GoogleConnection(
+            user_id=user_id,
+            google_account_id=google_account_id,
+            google_email=google_email,
+            encrypted_credentials=encrypted,
+            granted_scopes=granted_scopes,
+            status=GoogleConnectionStatus.CONNECTED,
+            token_expiry=token_expiry,
+        )
+        try:
+            connection = await self._connection_repository.upsert_after_oauth_consent(
+                connection,
+                transfer_from_user_ids=(
+                    self._settings.google_connection_transfer_from
+                ),
             )
-        else:
-            # Create new connection
-            connection = GoogleConnection(
-                user_id=user_id,
-                google_account_id=google_account_id,
-                google_email=google_email,
-                encrypted_credentials=encrypted,
-                granted_scopes=granted_scopes,
-                status=GoogleConnectionStatus.CONNECTED,
-                token_expiry=token_expiry,
-            )
-            connection = await self._connection_repository.create(connection)
+        except ValueError as exc:
+            raise GoogleOAuthError(
+                "This Google account is already connected to another "
+                "Autobot user. Disconnect it there first."
+            ) from exc
 
         return connection
 
@@ -266,6 +341,7 @@ class GoogleOAuthService:
         self,
         code: str,
         redirect_uri: str | None = None,
+        code_verifier: str | None = None,
     ) -> dict[str, Any]:
         """Exchange an authorization code for access and refresh tokens."""
         data = {
@@ -275,6 +351,8 @@ class GoogleOAuthService:
             "redirect_uri": redirect_uri or self._settings.google_oauth_redirect_uri,
             "grant_type": "authorization_code",
         }
+        if code_verifier is not None:
+            data["code_verifier"] = code_verifier
 
         try:
             response = await self._http_client.post(
@@ -300,7 +378,6 @@ class GoogleOAuthService:
         if "access_token" not in token_data:
             raise GoogleOAuthTokenError(
                 "Token exchange response missing access_token",
-                {"response": token_data},
             )
 
         return cast(dict[str, Any], token_data)
@@ -330,13 +407,17 @@ class GoogleOAuthService:
             )
 
         user_info = response.json()
-        google_account_id = user_info.get("id")
+        google_account_id = user_info.get("sub") or user_info.get("id")
         google_email = user_info.get("email")
 
-        if not google_account_id or not google_email:
+        if (
+            not google_account_id
+            or not google_email
+            or user_info.get("email_verified") is not True
+        ):
             raise GoogleOAuthTokenError(
-                "User info response missing id or email",
-                {"response": user_info},
+                "Google user info is missing a stable subject or verified email",
+                {"missing_identity": not bool(google_account_id), "verified_email": False},
             )
 
         return google_account_id, google_email

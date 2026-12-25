@@ -81,6 +81,10 @@ class TestValidateCriticalConfig:
             google_oauth_client_secret="prod-client-secret-1234567890abcdef",
             google_oauth_redirect_uri="https://autobot.example.com/auth/google/callback",
             google_credential_encryption_key="strong-prod-encryption-key-1234567890abcdef",
+            google_oidc_client_id="prod-oidc-client-id",
+            google_oidc_client_secret="prod-oidc-client-secret",
+            google_oidc_redirect_uri="https://autobot.example.com/api/v1/auth/google/callback",
+            auth_frontend_url="https://autobot.example.com",
         )
         # Should not raise
         validate_critical_config(settings)
@@ -116,3 +120,32 @@ class TestEnvironmentDefaults:
         settings = Settings(app_env="production")
         assert settings.app_env == "production"
         assert not settings.is_development
+
+
+class TestConversationContextSettings:
+    def test_conversation_context_limits_have_safe_defaults(self) -> None:
+        settings = Settings()
+        assert settings.max_conversation_messages == 50
+        assert settings.max_conversation_bytes == 32768
+
+    def test_conversation_context_limits_reject_values_below_minimum(self) -> None:
+        with pytest.raises(ValueError):
+            Settings(max_conversation_messages=1)
+        with pytest.raises(ValueError):
+            Settings(max_conversation_bytes=1023)
+
+
+class TestExecutionTimeoutSettings:
+    def test_execution_timeouts_have_safe_defaults(self) -> None:
+        settings = Settings()
+        assert settings.llm_request_timeout_seconds == 60
+        assert settings.tool_execution_timeout_seconds == 30
+        assert settings.overall_execution_timeout_seconds == 300
+
+    def test_execution_timeouts_reject_values_outside_bounds(self) -> None:
+        with pytest.raises(ValueError):
+            Settings(llm_request_timeout_seconds=0)
+        with pytest.raises(ValueError):
+            Settings(tool_execution_timeout_seconds=301)
+        with pytest.raises(ValueError):
+            Settings(overall_execution_timeout_seconds=1801)

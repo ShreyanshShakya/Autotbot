@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from app.core.config import Settings
+from app.core.http_client import make_async_client
 from app.integrations.google.token_manager import TokenManager
 
 
@@ -31,18 +32,20 @@ class GoogleApiClient:
         *,
         base_url: str = "https://www.googleapis.com",
         timeout: float | None = None,
+        required_scopes: tuple[str, ...] = (),
     ) -> None:
         self._settings = settings
         self._token_manager = token_manager
         self._user_id = user_id
+        self._required_scopes = required_scopes
         self._base_url = base_url.rstrip("/")
-        self._client = httpx.AsyncClient(
-            timeout=timeout or settings.google_api_timeout_seconds,
-        )
+        self._client = make_async_client(timeout=timeout or settings.google_api_timeout_seconds)
 
     async def _get_headers(self) -> dict[str, str]:
         """Resolve valid credentials and build authorization headers."""
-        credentials = await self._token_manager.get_valid_credentials(self._user_id)
+        credentials = await self._token_manager.get_valid_credentials(
+            self._user_id, required_scopes=self._required_scopes
+        )
         access_token = credentials.get("access_token")
         if not access_token:
             raise TokenError(
@@ -82,6 +85,26 @@ class GoogleApiClient:
         url = f"{self._base_url}{path}"
         return await self._client.post(url, json=json, headers=auth_headers)
 
+    async def put(self, path: str, *, json: dict[str, Any] | None = None, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None) -> httpx.Response:
+        """Perform an authenticated PUT request."""
+        auth_headers = await self._get_headers()
+        if headers:
+            auth_headers.update(headers)
+        return await self._client.put(f"{self._base_url}{path}", json=json, params=params, headers=auth_headers)
+
+    async def patch(self, path: str, *, json: dict[str, Any] | None = None, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None) -> httpx.Response:
+        """Perform an authenticated PATCH request."""
+        auth_headers = await self._get_headers()
+        if headers:
+            auth_headers.update(headers)
+        return await self._client.patch(f"{self._base_url}{path}", json=json, params=params, headers=auth_headers)
+
+    async def delete(self, path: str, *, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None) -> httpx.Response:
+        """Perform an authenticated DELETE request."""
+        auth_headers = await self._get_headers()
+        if headers:
+            auth_headers.update(headers)
+        return await self._client.delete(f"{self._base_url}{path}", params=params, headers=auth_headers)
     async def close(self) -> None:
         """Close the underlying HTTP client."""
         await self._client.aclose()

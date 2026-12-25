@@ -15,6 +15,7 @@ Responsibilities:
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import httpx
@@ -91,11 +92,28 @@ class APIClient:
         self._base_url = base_url.rstrip("/")
         self._timeout = httpx.Timeout(timeout_seconds)
         self._bearer_token = bearer_token
-        self._client = httpx.Client(
-            base_url=self._base_url,
-            timeout=self._timeout,
-            transport=transport,
-        )
+        # Sanitize bracketed-IPv6 NO_PROXY only during construction so
+        # httpx does not crash, while keeping proxy/CA env behaviour.
+        _saved = {k: os.environ.get(k) for k in ("NO_PROXY", "no_proxy")}
+        for _k, _v in _saved.items():
+            if _v:
+                os.environ[_k] = ",".join(
+                    (part.strip()[1:].replace("]", "", 1)
+                     if part.strip().startswith("[") else part.strip())
+                    for part in _v.split(",") if part.strip()
+                )
+        try:
+            self._client = httpx.Client(
+                base_url=self._base_url,
+                timeout=self._timeout,
+                transport=transport,
+            )
+        finally:
+            for _k, _v in _saved.items():
+                if _v is None:
+                    os.environ.pop(_k, None)
+                else:
+                    os.environ[_k] = _v
 
     @classmethod
     def from_config(
@@ -241,6 +259,7 @@ class APIClient:
         params: dict[str, Any] | None = None,
         bearer_token: str | None = None,
         extra_headers: dict[str, str] | None = None,
+        timeout_seconds: float | None = None,
     ) -> httpx.Response:
         """Perform a POST request.
 
@@ -269,12 +288,39 @@ class APIClient:
                 json=json,
                 params=params,
                 headers=headers,
+                timeout=(
+                    httpx.Timeout(timeout_seconds)
+                    if timeout_seconds is not None
+                    else self._timeout
+                ),
             )
         except httpx.ConnectError as exc:
             raise APIConnectionError(f"Cannot reach backend at {self._base_url}") from exc
         except httpx.TimeoutException as exc:
             raise APITimeoutError(f"Request to {path} timed out") from exc
 
+        if response.is_error:
+            raise self._normalize_error(response.status_code, response.text)
+        return response
+
+    def delete(
+        self,
+        path: str,
+        *,
+        bearer_token: str | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        """Perform an authenticated DELETE request."""
+        token = bearer_token if bearer_token is not None else self._bearer_token
+        headers = self._headers(extra_headers)
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        try:
+            response = self._client.delete(self._build_url(path), headers=headers)
+        except httpx.ConnectError as exc:
+            raise APIConnectionError(f"Cannot reach backend at {self._base_url}") from exc
+        except httpx.TimeoutException as exc:
+            raise APITimeoutError(f"Request to {path} timed out") from exc
         if response.is_error:
             raise self._normalize_error(response.status_code, response.text)
         return response

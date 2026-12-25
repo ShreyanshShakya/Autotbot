@@ -3,14 +3,13 @@
 The frontend communicates with the FastAPI backend through HTTP services.
 The backend remains authoritative for authentication, conversation history,
 approval ownership, lifecycle transitions, and execution outcomes. Google
-Workspace OAuth backend routes exist, but browser-facing connection UX is
-not yet implemented in this frontend.
+Workspace connections are managed through authenticated backend endpoints.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import streamlit as st
 from services.api_client import (
@@ -23,6 +22,7 @@ from services.api_client import (
 from services.approval_service import ApprovalService, ApprovalServiceError
 from services.auth_service import AuthService, LoginError, TokenVerificationError
 from services.chat_service import ChatService, ChatServiceError
+from services.google_service import GoogleWorkspaceService, GoogleWorkspaceServiceError
 from state import (
     append_message,
     clear_chat_submission,
@@ -49,7 +49,6 @@ from state import (
     set_token_expires_at,
     set_token_received_at,
 )
-
 from utils.config import AppConfig
 
 PAGE_TITLE = "Autobot"
@@ -173,7 +172,7 @@ def _render_login_form(auth_service: AuthService) -> None:
                 "role": auth_result.role,
             }
         )
-        set_token_received_at(datetime.now(timezone.utc))  # noqa: UP017
+        set_token_received_at(datetime.now(UTC))  # noqa: UP017
         set_token_expires_at(auth_result.expires_at)
 
         st.success(f"Logged in as {auth_result.user_id}")
@@ -218,7 +217,9 @@ def _render_authenticated_shell(client: APIClient) -> None:
     st.divider()
 
     # Reuse the per-run API client created by main().
-    chat_service = ChatService(client)
+    chat_service = ChatService(
+        client, chat_timeout_seconds=AppConfig.from_env().chat_timeout_seconds
+    )
     approval_service = ApprovalService(client)
 
     # System status section
@@ -242,6 +243,11 @@ def _render_authenticated_shell(client: APIClient) -> None:
 
     st.divider()
 
+    # Google Workspace connection management
+    _render_google_workspace_panel(client)
+
+    st.divider()
+
     # Chat interface
     _render_chat_interface(chat_service)
 
@@ -255,6 +261,73 @@ def _render_authenticated_shell(client: APIClient) -> None:
         "Frontend communicates exclusively through the backend REST API. "
         "No direct database access. No secrets stored in this module."
     )
+
+
+def _render_google_workspace_panel(client: APIClient) -> None:
+    """Render owner-scoped Google Workspace connection management."""
+    st.subheader("Google Workspace")
+    st.caption(
+        "Connect Gmail, Calendar, and Sheets. Read operations run directly; "
+        "email drafts and calendar event creation require explicit approval."
+    )
+    service = GoogleWorkspaceService(client)
+    token = get_access_token()
+    if not token:
+        st.info("Sign in to manage Google Workspace connections.")
+        return
+
+    try:
+        connections = service.list_connections(token)
+    except GoogleWorkspaceServiceError as exc:
+        st.error(str(exc))
+        return
+
+    active_connections = [item for item in connections if item.status != "revoked"]
+    if active_connections:
+        st.session_state.pop("google_authorization_url", None)
+        st.info(
+            "One active Google Workspace account is supported at a time. "
+            "Disconnect it before connecting a different account."
+        )
+    elif st.button("Connect Google Workspace", key="connect_google_workspace"):
+        try:
+            st.session_state["google_authorization_url"] = service.create_authorization_url(token)
+        except GoogleWorkspaceServiceError as exc:
+            st.error(str(exc))
+
+    authorization_url = st.session_state.get("google_authorization_url")
+    if authorization_url and not active_connections:
+        st.link_button(
+            "Continue to Google consent",
+            authorization_url,
+            help="The authorization request uses one-time state and PKCE protection.",
+        )
+
+    if not connections:
+        st.caption("No Google Workspace account is connected.")
+        return
+
+    for connection in connections:
+        with st.container(border=True):
+            left, right = st.columns([4, 1])
+            with left:
+                st.write(connection.google_email)
+                st.caption(f"Status: {connection.status}")
+                st.caption(f"Granted scopes: {connection.granted_scopes or 'Unavailable'}")
+                if connection.token_expiry:
+                    st.caption(f"Access token expiry: {connection.token_expiry}")
+            with right:
+                if connection.status != "revoked" and st.button(
+                    "Disconnect",
+                    key=f"disconnect_google_{connection.connection_id}",
+                ):
+                    try:
+                        service.disconnect(connection.connection_id, token)
+                        st.session_state.pop("google_authorization_url", None)
+                        st.success("Google account disconnected.")
+                        st.rerun()
+                    except GoogleWorkspaceServiceError as exc:
+                        st.error(str(exc))
 
 
 def _render_chat_interface(chat_service: ChatService) -> None:
@@ -312,8 +385,21 @@ def _render_chat_interface(chat_service: ChatService) -> None:
 
     st.divider()
 
+    # Safe recovery for an ambiguous prior submission: one click retries
+    # the exact pending message with its original idempotency key, so the
+    # backend replays/deduplicates instead of duplicating an action.
+    pending_message, pending_key = get_chat_submission()
+    retry_prompt = None
+    if pending_message and pending_key:
+        st.warning(
+            "A previous chat submission has an unresolved outcome. "
+            "Retry it to confirm the result before sending a different message."
+        )
+        if st.button("Retry pending message"):
+            retry_prompt = pending_message
+
     # Chat input
-    prompt = st.chat_input("Type a message...")
+    prompt = st.chat_input("Type a message...") or retry_prompt
 
     if prompt:
         if not prompt or not prompt.strip():
@@ -349,7 +435,16 @@ def _render_chat_interface(chat_service: ChatService) -> None:
                 st.rerun()
                 return
             except ChatServiceError as exc:
-                st.error(f"Failed to send message: {exc}")
+                if getattr(exc, "outcome_known", False):
+                    # Backend definitively rejected it; nothing was processed.
+                    clear_chat_submission()
+                    st.error(f"Failed to send message: {exc}")
+                else:
+                    st.error(
+                        f"Failed to send message: {exc}. The outcome is "
+                        "unresolved, so use 'Retry pending message' to "
+                        "confirm it safely with the same idempotency key."
+                    )
                 return
 
         # A successful response resolves this logical submission; the next
@@ -540,45 +635,48 @@ def _render_approval_action_results(
             # Approved items no longer appear in GET /approvals/pending.
             # Keep the approved ID in session action results and execute from
             # here, using the backend's owner-scoped current state as authority.
-            if status == "approved" and approval_service is not None:
-                if st.button(
+            if (
+                status == "approved"
+                and approval_service is not None
+                and st.button(
                     "Execute approved action",
                     key=f"execute_approved_{approval_id}",
                     use_container_width=True,
-                ):
-                    try:
-                        current = approval_service.get_by_id(
+                )
+            ):
+                try:
+                    current = approval_service.get_by_id(
+                        approval_id, bearer_token=get_access_token()
+                    )
+                    if current is None:
+                        st.error("Approval no longer exists or is inaccessible.")
+                    elif current.status != "approved":
+                        st.warning(
+                            f"Execution is unavailable: current approval status is "
+                            f"{current.status}."
+                        )
+                    else:
+                        action_result = approval_service.execute(
                             approval_id, bearer_token=get_access_token()
                         )
-                        if current is None:
-                            st.error("Approval no longer exists or is inaccessible.")
-                        elif current.status != "approved":
-                            st.warning(
-                                f"Execution is unavailable: current approval status is "
-                                f"{current.status}."
-                            )
-                        else:
-                            action_result = approval_service.execute(
-                                approval_id, bearer_token=get_access_token()
-                            )
-                            set_approval_action_result(
-                                approval_id,
-                                {
-                                    "action": "execute",
-                                    "status": action_result.status,
-                                    "execution_result": action_result.execution_result,
-                                    "execution_error": action_result.execution_error,
-                                    "reconciliation_notes": action_result.reconciliation_notes,
-                                    "executed_at": action_result.executed_at,
-                                },
-                            )
-                            st.rerun()
-                    except APIAuthenticationError:
-                        st.error("Session expired. Please log in again.")
-                        clear_session()
+                        set_approval_action_result(
+                            approval_id,
+                            {
+                                "action": "execute",
+                                "status": action_result.status,
+                                "execution_result": action_result.execution_result,
+                                "execution_error": action_result.execution_error,
+                                "reconciliation_notes": action_result.reconciliation_notes,
+                                "executed_at": action_result.executed_at,
+                            },
+                        )
                         st.rerun()
-                    except ApprovalServiceError as exc:
-                        st.error(f"Execution outcome could not be confirmed: {exc}")
+                except APIAuthenticationError:
+                    st.error("Session expired. Please log in again.")
+                    clear_session()
+                    st.rerun()
+                except ApprovalServiceError as exc:
+                    st.error(f"Execution outcome could not be confirmed: {exc}")
         elif action == "reject":
             st.info(f"Rejection action recorded: {status}.")
 
@@ -657,7 +755,7 @@ def main() -> None:
                     "role": auth_result.role,
                 }
             )
-            set_token_received_at(datetime.now(timezone.utc))
+            set_token_received_at(datetime.now(UTC))
             set_token_expires_at(auth_result.expires_at)
             st.rerun()
 

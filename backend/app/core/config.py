@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     # OpenRouter LLM Configuration
     openrouter_api_key: str = Field(default="", description="OpenRouter API key")
     openrouter_model: str = Field(
-        default="anthropic/claude-3.5-sonnet", description="OpenRouter model identifier"
+        default="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", description="OpenRouter model identifier"
     )
     openrouter_base_url: str = Field(
         default="https://openrouter.ai/api/v1", description="OpenRouter API base URL"
@@ -43,6 +43,59 @@ class Settings(BaseSettings):
     )
     agent_temperature: float = Field(
         default=0.2, ge=0.0, le=2.0, description="LLM temperature for agent responses"
+    )
+    max_tool_result_size_bytes: int = Field(
+        default=65536,
+        ge=256,
+        description="Maximum UTF-8 bytes for a serialized tool result",
+    )
+    max_concurrent_tool_executions: int = Field(
+        default=4,
+        ge=1,
+        le=16,
+        description="Maximum concurrent executions in an explicitly opted-in read-only tool batch",
+    )
+
+    llm_request_timeout_seconds: int = Field(
+        default=60,
+        ge=1,
+        le=300,
+        description="Maximum duration of one LLM API request in seconds",
+    )
+    llm_retry_attempts: int = Field(
+        default=1,
+        ge=0,
+        le=3,
+        description="Maximum additional attempts for transient LLM transport/API failures",
+    )
+    llm_retry_backoff_seconds: float = Field(
+        default=0.25,
+        ge=0.05,
+        le=2.0,
+        description="Base delay for bounded exponential backoff between LLM retries",
+    )
+    tool_execution_timeout_seconds: int = Field(
+        default=30,
+        ge=1,
+        le=300,
+        description="Maximum duration of one automatically executed read-only tool in seconds",
+    )
+    overall_execution_timeout_seconds: int = Field(
+        default=300,
+        ge=1,
+        le=1800,
+        description="Deadline budget for LLM and tool operations during one agent execution",
+    )
+
+    max_conversation_messages: int = Field(
+        default=50,
+        ge=2,
+        description="Maximum number of messages sent in one LLM conversation request",
+    )
+    max_conversation_bytes: int = Field(
+        default=32768,
+        ge=1024,
+        description="Maximum UTF-8 bytes for serialized LLM conversation messages",
     )
 
     # Persistence Configuration
@@ -78,14 +131,23 @@ class Settings(BaseSettings):
     )
     google_oauth_scopes: str = Field(
         default=(
-            "https://www.googleapis.com/auth/spreadsheets.readonly,"
-            "https://www.googleapis.com/auth/drive.readonly,"
+            "openid,email,"
+            "https://www.googleapis.com/auth/spreadsheets,"
+            "https://www.googleapis.com/auth/drive.metadata.readonly,"
             "https://www.googleapis.com/auth/gmail.readonly,"
             "https://www.googleapis.com/auth/gmail.compose,"
             "https://www.googleapis.com/auth/calendar.readonly,"
-            "https://www.googleapis.com/auth/calendar.events"
+            "https://www.googleapis.com/auth/calendar.events.owned"
         ),
         description="Comma-separated Google OAuth scopes",
+    )
+    google_connection_transfer_from_user_ids: str = Field(
+        default="",
+        description=(
+            "Comma-separated stale development/test user IDs whose active "
+            "Google connection may be transferred after OAuth consent; "
+            "empty (default) forbids all cross-user transfer"
+        ),
     )
     google_credential_encryption_key: str = Field(
         default="",
@@ -144,6 +206,15 @@ class Settings(BaseSettings):
             and self.google_oauth_client_id.strip()
             and self.google_oauth_client_secret
             and self.google_oauth_client_secret.strip()
+        )
+
+    @property
+    def google_connection_transfer_from(self) -> frozenset[str]:
+        """Explicit stale dev/test owners allowed to transfer a connection."""
+        return frozenset(
+            item.strip()
+            for item in self.google_connection_transfer_from_user_ids.split(",")
+            if item.strip()
         )
 
     @property
@@ -263,6 +334,8 @@ def validate_critical_config(settings: Settings) -> None:
                 "GOOGLE_OAUTH_REDIRECT_URI must be set in production to enable "
                 "Google Workspace integrations."
             )
+        if not settings.google_oauth_redirect_uri.strip().startswith("https://"):
+            raise ValueError("GOOGLE_OAUTH_REDIRECT_URI must use HTTPS in production.")
         if not settings.google_encryption_key_configured:
             raise ValueError(
                 "GOOGLE_CREDENTIAL_ENCRYPTION_KEY must be set in production to "

@@ -1,7 +1,9 @@
 """Agent orchestrator for coordinating LLM and tool execution."""
 
+import asyncio
 import json
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -15,14 +17,16 @@ from app.agent.models import (
     ToolExecutionSummary,
 )
 from app.agent.system_prompt import get_system_prompt
+from app.agent.trace_context import execution_trace_id
 from app.approval.service import ApprovalService
 from app.core.config import Settings, get_settings
 from app.core.exceptions import (
     ConfigurationError,
+    ConfirmedNoSideEffectError,
     LLMError,
     ToolNotFoundError,
 )
-from app.tools.base import ToolApproval, ToolPermission, ToolResult
+from app.tools.base import ToolApproval, ToolPermission, ToolResult, truncate_tool_result_data
 from app.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -74,11 +78,50 @@ class AgentOrchestrator:
         """Maximum execution iterations."""
         return self._max_iterations
 
+    async def close(self) -> None:
+        await self._llm_client.close()
+
     def is_ready(self) -> bool:
         """Check if orchestrator is ready for execution."""
         return self._llm_client.is_configured()
 
     async def execute(
+        self,
+        user_message: str,
+        conversation_history: list[dict[str, Any]] | None = None,
+        owner_id: str | None = None,
+        batch_id: str | None = None,
+    ) -> AgentResult:
+        """Execute an agent task and emit a sanitized end-to-end duration event."""
+        execution_id = uuid4().hex
+        started = time.perf_counter()
+        trace_token = execution_trace_id.set(execution_id)
+        outcome = "failed"
+        result: AgentResult | None = None
+        try:
+            result = await self._execute(
+                user_message=user_message,
+                conversation_history=conversation_history,
+                owner_id=owner_id,
+                batch_id=batch_id,
+            )
+            outcome = result.status.value
+            return result
+        finally:
+            logger.info(
+                "Agent execution completed",
+                extra={
+                    "execution_id": execution_id,
+                    "operation": "agent_execute",
+                    "outcome": outcome,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                    "iterations": result.iterations if result is not None else None,
+                    "tool_count": len(result.tool_executions) if result is not None else None,
+                },
+            )
+            execution_trace_id.reset(trace_token)
+
+    async def _execute(
         self,
         user_message: str,
         conversation_history: list[dict[str, Any]] | None = None,
@@ -115,10 +158,11 @@ class AgentOrchestrator:
         validated_history = self._validate_conversation_history(conversation_history or [])
 
         # Initialize conversation
+        current_user_message = LLMMessage(role="user", content=user_message)
         messages: list[LLMMessage] = [
             LLMMessage(role="system", content=get_system_prompt()),
             *validated_history,
-            LLMMessage(role="user", content=user_message),
+            current_user_message,
         ]
 
         # Get tool definitions from injected registry
@@ -127,19 +171,87 @@ class AgentOrchestrator:
         tool_executions: list[ToolExecutionSummary] = []
         pending_actions: list[PendingAction] = []
         deferred_calls: list[PendingAction] = []
+        # Signatures of auto-executed read calls, used to stop the model
+        # burning iterations repeating an identical call.
+        executed_signatures: set[str] = set()
         iterations = 0
+        force_synthesis_next_iteration = False
+        execution_deadline = time.monotonic() + self._settings.overall_execution_timeout_seconds
 
         try:
             while iterations < self._max_iterations:
+                remaining_seconds = execution_deadline - time.monotonic()
+                if remaining_seconds <= 0:
+                    raise AgentExecutionError(
+                        "Overall agent execution deadline exceeded",
+                        status=ExecutionStatus.ERROR,
+                        details={"iterations": iterations, "error_type": "ExecutionTimeout"},
+                    )
                 iterations += 1
                 logger.debug(f"Agent iteration {iterations}/{self._max_iterations}")
 
-                # Send request to LLM with tool definitions from injected registry
-                response = await self._llm_client.chat_completion(
-                    messages=messages,
-                    tools=tool_definitions if tool_definitions else None,
-                    tool_choice="auto" if tool_definitions else None,
+                # Reserve the final iteration for synthesis: forbid further
+                # tool calls so gathered results are turned into an answer
+                # instead of the loop ending on an unanswered tool result.
+                is_synthesis_iteration = (
+                    iterations >= self._max_iterations or force_synthesis_next_iteration
                 )
+                force_synthesis_next_iteration = False
+                if is_synthesis_iteration and tool_definitions:
+                    messages.append(
+                        LLMMessage(
+                            role="system",
+                            content=(
+                                "This is the synthesis step. Do not call any more "
+                                "tools. Answer the user now using the tool "
+                                "results already gathered; if they are "
+                                "insufficient, say what is missing."
+                            ),
+                        )
+                    )
+                request_messages = self._trim_conversation_context(
+                    messages, current_user_message
+                )
+                request_timeout = min(
+                    float(self._settings.llm_request_timeout_seconds),
+                    max(0.001, execution_deadline - time.monotonic()),
+                )
+                try:
+                    async with asyncio.timeout(request_timeout):
+                        response = await self._llm_client.chat_completion(
+                            messages=request_messages,
+                            tools=tool_definitions if tool_definitions else None,
+                            tool_choice=(
+                                "none" if is_synthesis_iteration else "auto"
+                            )
+                            if tool_definitions
+                            else None,
+                        )
+                except TimeoutError as exc:
+                    if time.monotonic() >= execution_deadline:
+                        raise AgentExecutionError(
+                            "Overall agent execution deadline exceeded during LLM request",
+                            status=ExecutionStatus.ERROR,
+                            details={"iterations": iterations, "error_type": "ExecutionTimeout"},
+                        ) from exc
+                    raise LLMError(
+                        f"LLM request exceeded {self._settings.llm_request_timeout_seconds} seconds"
+                    ) from exc
+
+                if is_synthesis_iteration and response.tool_calls:
+                    # Model ignored tool_choice="none"; do not execute.
+                    return AgentResult(
+                        final_response=(
+                            "Maximum iterations reached. The task may be incomplete. "
+                            f"Executed {iterations} iterations."
+                        ),
+                        status=ExecutionStatus.MAX_ITERATIONS_REACHED,
+                        iterations=iterations,
+                        tool_executions=tool_executions,
+                        pending_actions=pending_actions,
+                        deferred_calls=deferred_calls,
+                        conversation_history=self._messages_to_history(messages),
+                    )
 
                 # If no tool calls, return final response (handles empty content gracefully)
                 if not response.tool_calls:
@@ -309,42 +421,91 @@ class AgentOrchestrator:
                         )
                         messages.append(tool_response)
                 else:
-                    # All non-error calls are READ + NONE: execute them.
-                    for processed in auto_calls:
-                        tool_call_id = processed.tool_call_id
-                        try:
-                            tool_result = await processed.tool.execute(processed.arguments)
-                        except Exception as e:
-                            logger.exception(f"Tool execution failed for '{processed.tool_name}'")
-                            tool_result = ToolResult(
-                                success=False,
-                                error=f"Tool execution failed: {type(e).__name__}",
+                    # Preserve the all-or-nothing approval gate. Within an
+                    # ungated batch, only explicitly opted-in contiguous runs
+                    # may overlap; all other tools remain sequential.
+                    index = 0
+                    while index < len(auto_calls):
+                        processed = auto_calls[index]
+                        if not processed.tool.supports_concurrent_execution:
+                            summary, tool_response = await self._execute_auto_tool_call(
+                                processed, executed_signatures, execution_deadline
                             )
+                            tool_executions.append(summary)
+                            messages.append(tool_response)
+                            index += 1
+                            continue
 
-                        tool_executions.append(
-                            ToolExecutionSummary(
-                                tool_name=processed.tool_name,
-                                arguments=processed.arguments,
-                                success=tool_result.success,
-                                result_data=tool_result.data,
-                                error=tool_result.error,
-                                requires_approval=False,
-                                approved=True,
+                        concurrent_run: list[_ProcessedToolCall] = []
+                        while (
+                            index < len(auto_calls)
+                            and auto_calls[index].tool.supports_concurrent_execution
+                        ):
+                            concurrent_run.append(auto_calls[index])
+                            index += 1
+
+                        # Reserve signatures before launching tasks so identical
+                        # calls in the same batch can never race each other.
+                        unique_calls: list[_ProcessedToolCall] = []
+                        run_results: dict[str, tuple[ToolExecutionSummary, LLMMessage]] = {}
+                        for candidate in concurrent_run:
+                            signature = (
+                                candidate.tool_name
+                                + ":"
+                                + json.dumps(candidate.arguments, sort_keys=True, default=str)
                             )
+                            if signature in executed_signatures:
+                                run_results[candidate.tool_call_id] = self._duplicate_tool_call_result(
+                                    candidate
+                                )
+                            else:
+                                executed_signatures.add(signature)
+                                unique_calls.append(candidate)
+
+                        semaphore = asyncio.Semaphore(
+                            self._settings.max_concurrent_tool_executions
                         )
 
-                        tool_response = LLMMessage(
-                            role="tool",
-                            tool_call_id=tool_call_id,
-                            content=json.dumps(
-                                {
-                                    "success": tool_result.success,
-                                    "data": tool_result.data,
-                                    "error": tool_result.error,
-                                }
-                            ),
-                        )
-                        messages.append(tool_response)
+                        async def execute_bounded(
+                            candidate: _ProcessedToolCall,
+                        ) -> tuple[str, tuple[ToolExecutionSummary, LLMMessage]]:
+                            async with semaphore:
+                                result = await self._execute_auto_tool_call(
+                                    candidate,
+                                    executed_signatures,
+                                    execution_deadline,
+                                    signature_already_reserved=True,
+                                )
+                                return candidate.tool_call_id, result
+
+                        if unique_calls:
+                            completed = await asyncio.gather(
+                                *(execute_bounded(candidate) for candidate in unique_calls)
+                            )
+                            run_results.update(completed)
+
+                        # Emit results in the original LLM-declared order,
+                        # independent of task completion order.
+                        for candidate in concurrent_run:
+                            summary, tool_response = run_results[candidate.tool_call_id]
+                            tool_executions.append(summary)
+                            messages.append(tool_response)
+
+                # Repeated identical tool calls cannot make progress. Force
+                # the next LLM request into synthesis instead of spending the
+                # remaining iteration budget retrying the same operation.
+                if any(
+                    summary.error == "Duplicate tool call skipped"
+                    for summary in tool_executions
+                ):
+                    force_synthesis_next_iteration = True
+
+            if time.monotonic() >= execution_deadline:
+                raise AgentExecutionError(
+                    "Overall agent execution deadline exceeded",
+                    status=ExecutionStatus.ERROR,
+                    details={"iterations": iterations, "error_type": "ExecutionTimeout"},
+                )
 
             # Max iterations reached
             # If there are pending actions, status should be PENDING_APPROVAL
@@ -378,6 +539,135 @@ class AgentOrchestrator:
                 status=ExecutionStatus.ERROR,
                 details={"iterations": iterations, "error_type": type(e).__name__},
             ) from e
+
+    @staticmethod
+    def _duplicate_tool_call_result(
+        processed: _ProcessedToolCall,
+    ) -> tuple[ToolExecutionSummary, LLMMessage]:
+        """Build the stable response for an identical read already executed."""
+        summary = ToolExecutionSummary(
+            tool_name=processed.tool_name,
+            arguments=processed.arguments,
+            success=False,
+            error="Duplicate tool call skipped",
+            requires_approval=False,
+            approved=False,
+        )
+        response = LLMMessage(
+            role="tool",
+            tool_call_id=processed.tool_call_id,
+            content=json.dumps(
+                {
+                    "success": False,
+                    "error": (
+                        "This exact tool call was already executed earlier in this task. "
+                        "Use that earlier result; do not repeat the call. Answer the user "
+                        "now if you have enough information."
+                    ),
+                    "tool_name": processed.tool_name,
+                }
+            ),
+        )
+        return summary, response
+
+    async def _execute_auto_tool_call(
+        self,
+        processed: _ProcessedToolCall,
+        executed_signatures: set[str],
+        execution_deadline: float,
+        *,
+        signature_already_reserved: bool = False,
+    ) -> tuple[ToolExecutionSummary, LLMMessage]:
+        """Execute one approved-for-auto read and normalize its bounded result."""
+        signature = (
+            processed.tool_name
+            + ":"
+            + json.dumps(processed.arguments, sort_keys=True, default=str)
+        )
+        if not signature_already_reserved:
+            if signature in executed_signatures:
+                return self._duplicate_tool_call_result(processed)
+            executed_signatures.add(signature)
+
+        tool_started = time.perf_counter()
+        tool_outcome = "failed"
+        try:
+            tool_timeout = min(
+                float(self._settings.tool_execution_timeout_seconds),
+                max(0.001, execution_deadline - time.monotonic()),
+            )
+            async with asyncio.timeout(tool_timeout):
+                tool_result = await processed.tool.execute(processed.arguments)
+        except ConfirmedNoSideEffectError as exc:
+            logger.warning(
+                "Confirmed no-side-effect failure for '%s': %s",
+                processed.tool_name,
+                exc,
+            )
+            tool_result = ToolResult(
+                success=False,
+                error=str(exc),
+                confirmed_no_side_effect=True,
+            )
+        except Exception as exc:
+            logger.exception("Tool execution failed for '%s'", processed.tool_name)
+            tool_result = ToolResult(
+                success=False,
+                error=f"Tool execution failed: {type(exc).__name__}",
+            )
+        finally:
+            logger.info(
+                "Agent tool execution completed",
+                extra={
+                    "operation": "tool_execute",
+                    "execution_id": execution_trace_id.get(),
+                    "tool_name": processed.tool_name,
+                    "outcome": (
+                        "success" if "tool_result" in locals() and tool_result.success
+                        else "failed"
+                    ),
+                    "duration_ms": round((time.perf_counter() - tool_started) * 1000, 2),
+                },
+            )
+
+        truncated_data, truncated_error, was_truncated = truncate_tool_result_data(
+            tool_result.data,
+            self._settings.max_tool_result_size_bytes,
+            success=tool_result.success,
+            error=tool_result.error,
+        )
+        if was_truncated or truncated_error is not None:
+            tool_result = ToolResult(
+                success=tool_result.success,
+                data=truncated_data,
+                error=truncated_error,
+                confirmed_no_side_effect=tool_result.confirmed_no_side_effect,
+            )
+
+        summary = ToolExecutionSummary(
+            tool_name=processed.tool_name,
+            arguments=processed.arguments,
+            success=tool_result.success,
+            result_data=tool_result.data,
+            error=tool_result.error,
+            requires_approval=False,
+            approved=True,
+        )
+        response = LLMMessage(
+            role="tool",
+            tool_call_id=processed.tool_call_id,
+            content=json.dumps(
+                {
+                    "success": tool_result.success,
+                    "data": tool_result.data,
+                    "error": tool_result.error,
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            ),
+        )
+        return summary, response
 
     async def _process_tool_call(self, tool_call: dict[str, Any]) -> _ProcessedToolCall:
         """Validate a single tool call without executing it.
@@ -530,6 +820,131 @@ class AgentOrchestrator:
             "Approval functionality will be implemented in the next milestone."
         )
         return False, reason
+
+    def _trim_conversation_context(
+        self,
+        messages: list[LLMMessage],
+        current_user_message: LLMMessage,
+    ) -> list[LLMMessage]:
+        """Build a bounded LLM request without mutating the full execution history.
+
+        System instructions and the current user request are mandatory. Older
+        messages are considered newest-first. Assistant tool-call envelopes and
+        all matching tool results are retained or discarded as one atomic unit;
+        orphaned or incomplete tool messages are never sent.
+        """
+        max_messages = self._settings.max_conversation_messages
+        max_bytes = self._settings.max_conversation_bytes
+
+        def message_size(message: LLMMessage) -> int:
+            payload = message.model_dump(exclude_none=True)
+            return len(
+                json.dumps(
+                    payload,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            )
+
+        sizes = [message_size(message) for message in messages]
+        required_indices = {
+            index
+            for index, message in enumerate(messages)
+            if message.role == "system" or message is current_user_message
+        }
+        if not any(
+            messages[index] is current_user_message for index in required_indices
+        ):
+            raise ValueError("Current user request is missing from conversation context")
+
+        def total_size(indices: set[int]) -> int:
+            count = len(indices)
+            return 2 + sum(sizes[index] for index in indices) + max(0, count - 1)
+
+        if len(required_indices) > max_messages or total_size(required_indices) > max_bytes:
+            raise ValueError(
+                "Required system instructions and current user request exceed "
+                "the configured conversation context limits"
+            )
+
+        # Parse the message stream into atomic units. Plain user/assistant
+        # messages are individual units; tool-call exchanges are indivisible.
+        units: list[list[int]] = []
+        index = 0
+        while index < len(messages):
+            message = messages[index]
+
+            if message.role == "system":
+                index += 1
+                continue
+
+            if message.role == "tool":
+                # A tool result without its assistant tool-call envelope is
+                # invalid context and must not be sent independently.
+                index += 1
+                continue
+
+            if message.role == "assistant" and message.tool_calls:
+                calls = message.tool_calls
+                expected_ids = [
+                    call.get("id") for call in calls if isinstance(call, dict)
+                ]
+                end = index + 1
+                result_ids: list[str | None] = []
+                while end < len(messages) and messages[end].role == "tool":
+                    result_ids.append(messages[end].tool_call_id)
+                    end += 1
+
+                if (
+                    len(expected_ids) == len(calls)
+                    and all(isinstance(call_id, str) and call_id for call_id in expected_ids)
+                    and len(set(expected_ids)) == len(expected_ids)
+                    and len(result_ids) == len(expected_ids)
+                    and set(result_ids) == set(expected_ids)
+                ):
+                    units.append(list(range(index, end)))
+                # Incomplete or malformed exchanges are dropped atomically.
+                index = end
+                continue
+
+            units.append([index])
+            index += 1
+
+        selected = set(required_indices)
+        selected_size = total_size(selected)
+        selected_count = len(selected)
+
+        # Prefer the most recent complete units while preserving chronology
+        # when the selected indices are reconstructed below.
+        candidates = sorted(units, key=lambda unit: unit[-1], reverse=True)
+        for unit in candidates:
+            if any(item in required_indices for item in unit):
+                continue
+            additional_count = len(unit)
+            proposed_count = selected_count + additional_count
+            if proposed_count > max_messages:
+                continue
+
+            additional_bytes = sum(sizes[item] for item in unit)
+            proposed_size = selected_size + additional_bytes + additional_count
+            if proposed_size > max_bytes:
+                continue
+
+            selected.update(unit)
+            selected_count = proposed_count
+            selected_size = proposed_size
+
+        trimmed = [message for position, message in enumerate(messages) if position in selected]
+        if len(trimmed) < len(messages):
+            original_size = 2 + sum(sizes) + max(0, len(messages) - 1)
+            logger.debug(
+                "Trimmed LLM conversation context from %d messages/%d bytes to %d messages/%d bytes",
+                len(messages),
+                original_size,
+                len(trimmed),
+                total_size(selected),
+            )
+        return trimmed
 
     def _validate_conversation_history(self, history: list[dict[str, Any]]) -> list[LLMMessage]:
         """Accept only plain-text user/assistant history supplied by the client.

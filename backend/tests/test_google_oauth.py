@@ -149,12 +149,14 @@ class TestGoogleOAuthService:
         service = GoogleOAuthService(settings, manager)
 
         scopes = service.scopes
-        assert "https://www.googleapis.com/auth/spreadsheets.readonly" in scopes
-        assert "https://www.googleapis.com/auth/drive.readonly" in scopes
+        assert "openid" in scopes
+        assert "email" in scopes
+        assert "https://www.googleapis.com/auth/spreadsheets" in scopes
+        assert "https://www.googleapis.com/auth/drive.metadata.readonly" in scopes
         assert "https://www.googleapis.com/auth/gmail.readonly" in scopes
         assert "https://www.googleapis.com/auth/gmail.compose" in scopes
         assert "https://www.googleapis.com/auth/calendar.readonly" in scopes
-        assert "https://www.googleapis.com/auth/calendar.events" in scopes
+        assert "https://www.googleapis.com/auth/calendar.events.owned" in scopes
 
     @pytest.mark.asyncio
     async def test_exchange_code_success(self, tmp_path: Any) -> None:
@@ -169,7 +171,7 @@ class TestGoogleOAuthService:
             json={
                 "access_token": "ya29.a0AfH6SM...",
                 "refresh_token": "1//04e...",
-                "scope": "https://www.googleapis.com/auth/spreadsheets.readonly https://www.googleapis.com/auth/gmail.readonly",
+                "scope": "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/gmail.readonly",
                 "expires_in": 3600,
                 "token_type": "Bearer",
             },
@@ -260,7 +262,7 @@ class TestGoogleOAuthService:
             200,
             json={
                 "access_token": "ya29.a0AfH6SM...",
-                "scope": "https://www.googleapis.com/auth/spreadsheets.readonly",
+                "scope": "https://www.googleapis.com/auth/spreadsheets",
                 "expires_in": 3600,
             },
         )
@@ -273,7 +275,7 @@ class TestGoogleOAuthService:
                 new=AsyncMock(
                     return_value=httpx.Response(
                         200,
-                        json={"id": "google-account-123", "email": "user@example.com"},
+                        json={"sub": "google-account-123", "email": "user@example.com", "email_verified": True},
                     )
                 ),
             ),
@@ -313,12 +315,12 @@ class TestGoogleOAuthService:
                 "access_token": "ya29.a0AfH6SM...",
                 "refresh_token": "1//04e...",
                 "scope": (
-                    "https://www.googleapis.com/auth/spreadsheets.readonly "
-                    "https://www.googleapis.com/auth/drive.readonly "
+                    "openid email https://www.googleapis.com/auth/spreadsheets "
+                    "https://www.googleapis.com/auth/drive.metadata.readonly "
                     "https://www.googleapis.com/auth/gmail.readonly "
                     "https://www.googleapis.com/auth/gmail.compose "
                     "https://www.googleapis.com/auth/calendar.readonly "
-                    "https://www.googleapis.com/auth/calendar.events"
+                    "https://www.googleapis.com/auth/calendar.events.owned"
                 ),
                 "expires_in": 3600,
             },
@@ -332,7 +334,7 @@ class TestGoogleOAuthService:
                 new=AsyncMock(
                     return_value=httpx.Response(
                         200,
-                        json={"id": "google-account-123", "email": "user@example.com"},
+                        json={"sub": "google-account-123", "email": "user@example.com", "email_verified": True},
                     )
                 ),
             ),
@@ -340,6 +342,62 @@ class TestGoogleOAuthService:
             connection = await service.handle_callback("auth-code-123", state)
             assert connection is not None
             assert connection.status == GoogleConnectionStatus.CONNECTED
+
+    @pytest.mark.asyncio
+    async def test_handle_callback_accepts_omitted_scope_as_requested_scopes(
+        self, tmp_path: Any
+    ) -> None:
+        """Google may omit scope when the granted set matches the request."""
+        from cryptography.fernet import Fernet
+
+        from app.database import Database
+        from app.integrations.google.credentials import GoogleCredentialManager
+
+        settings = Settings(
+            database_path=str(tmp_path / "oauth-scope-omitted.db"),
+            app_env="development",
+            google_oauth_client_id="test-client-id-1234567890abcdef",
+            google_oauth_client_secret="test-client-secret-1234567890abcdef",
+            google_oauth_redirect_uri="http://localhost:8000/callback",
+            google_credential_encryption_key=Fernet.generate_key().decode(),
+        )
+        manager = GoogleCredentialManager(settings)
+        database = Database(str(tmp_path / "oauth-scope-omitted.db"))
+        await database.initialize()
+        repository = GoogleConnectionRepository(database)
+        service = GoogleOAuthService(settings, manager, repository)
+        state = service._state_store.generate_state("user-0000000000000001")
+        token_response = httpx.Response(
+            200,
+            json={
+                "access_token": "access-token",
+                "refresh_token": "refresh-token",
+                "expires_in": 3600,
+                "token_type": "Bearer",
+            },
+        )
+        with (
+            patch.object(service._http_client, "post", new=AsyncMock(return_value=token_response)),
+            patch.object(
+                service._http_client,
+                "get",
+                new=AsyncMock(
+                    return_value=httpx.Response(
+                        200,
+                        json={
+                            "sub": "google-account-omitted-scope",
+                            "email": "user@example.com",
+                            "email_verified": True,
+                        },
+                    )
+                ),
+            ),
+        ):
+            connection = await service.handle_callback("auth-code", state)
+        assert connection.status == GoogleConnectionStatus.CONNECTED
+        assert set(connection.granted_scopes.split(",")) == set(service.scopes)
+        await service.close()
+        await database.close()
 
     @pytest.mark.asyncio
     async def test_handle_callback_scope_empty(self, tmp_path: Any) -> None:
@@ -382,7 +440,7 @@ class TestGoogleOAuthService:
                 new=AsyncMock(
                     return_value=httpx.Response(
                         200,
-                        json={"id": "google-account-123", "email": "user@example.com"},
+                        json={"sub": "google-account-123", "email": "user@example.com", "email_verified": True},
                     )
                 ),
             ),
@@ -420,12 +478,12 @@ class TestGoogleOAuthService:
                 "access_token": "ya29.a0AfH6SM...",
                 "refresh_token": "1//04e...",
                 "scope": (
-                    "https://www.googleapis.com/auth/spreadsheets.readonly "
+                    "openid email https://www.googleapis.com/auth/spreadsheets "
                     "https://www.googleapis.com/auth/gmail.readonly "
                     "https://www.googleapis.com/auth/gmail.compose "
                     "https://www.googleapis.com/auth/calendar.readonly "
-                    "https://www.googleapis.com/auth/calendar.events "
-                    "https://www.googleapis.com/auth/drive.readonly"
+                    "https://www.googleapis.com/auth/calendar.events.owned "
+                    "https://www.googleapis.com/auth/drive.metadata.readonly"
                 ),
                 "expires_in": 3600,
             },
@@ -439,7 +497,7 @@ class TestGoogleOAuthService:
                 new=AsyncMock(
                     return_value=httpx.Response(
                         200,
-                        json={"id": "google-account-123", "email": "user@example.com"},
+                        json={"sub": "google-account-123", "email": "user@example.com", "email_verified": True},
                     )
                 ),
             ),
@@ -476,7 +534,7 @@ class TestGoogleOAuthService:
             200,
             json={
                 "access_token": "ya29.a0AfH6SM...",
-                "scope": "https://www.googleapis.com/auth/spreadsheets.readonly",
+                "scope": "https://www.googleapis.com/auth/spreadsheets",
                 "expires_in": 3600,
             },
         )
@@ -489,7 +547,7 @@ class TestGoogleOAuthService:
                 new=AsyncMock(
                     return_value=httpx.Response(
                         200,
-                        json={"id": "google-account-123", "email": "user@example.com"},
+                        json={"sub": "google-account-123", "email": "user@example.com", "email_verified": True},
                     )
                 ),
             ),
@@ -507,6 +565,68 @@ class TestGoogleOAuthService:
 
         # Should not raise
         await service.close()
+
+    @pytest.mark.asyncio
+    async def test_handle_callback_reconnects_account_from_other_user(
+        self, tmp_path: Any
+    ) -> None:
+        """Fresh consent reconnects an account stored under another user."""
+        from app.database import Database
+        from app.integrations.google.credentials import GoogleCredentialManager
+        from app.integrations.google.models import GoogleConnection
+
+        settings = _make_settings(tmp_path).model_copy(update={"google_connection_transfer_from_user_ids": "user-0000000000000001"})
+        manager = GoogleCredentialManager(settings)
+        database = Database(str(tmp_path / "oauth-cross-user.db"))
+        await database.initialize()
+        repository = GoogleConnectionRepository(database)
+        await repository.create(
+            GoogleConnection(
+                user_id="user-0000000000000001",
+                google_account_id="google-account-123",
+                google_email="user@example.com",
+                encrypted_credentials="stale-encrypted-payload",
+                granted_scopes="openid",
+            )
+        )
+        service = GoogleOAuthService(settings, manager, repository)
+        state = service._state_store.generate_state("user-0000000000000002")
+        token_response = httpx.Response(
+            200,
+            json={
+                "access_token": "access-token",
+                "refresh_token": "refresh-token",
+                "expires_in": 3600,
+                "token_type": "Bearer",
+            },
+        )
+        with (
+            patch.object(
+                service._http_client, "post", new=AsyncMock(return_value=token_response)
+            ),
+            patch.object(
+                service._http_client,
+                "get",
+                new=AsyncMock(
+                    return_value=httpx.Response(
+                        200,
+                        json={
+                            "sub": "google-account-123",
+                            "email": "user@example.com",
+                            "email_verified": True,
+                        },
+                    )
+                ),
+            ),
+        ):
+            connection = await service.handle_callback("auth-code", state)
+
+        assert connection.user_id == "user-0000000000000002"
+        assert connection.status == GoogleConnectionStatus.CONNECTED
+        assert await repository.list_by_user("user-0000000000000001") == []
+        assert len(await repository.list_by_user("user-0000000000000002")) == 1
+        await service.close()
+        await database.close()
 
 
 __all__ = []

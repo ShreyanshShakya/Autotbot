@@ -75,6 +75,118 @@ class GoogleConnectionRepository:
 
         return connection
 
+    async def upsert_after_oauth_consent(
+        self,
+        connection: GoogleConnection,
+        *,
+        transfer_from_user_ids: frozenset[str] = frozenset(),
+    ) -> GoogleConnection:
+        """Insert or update the active connection for a Google account.
+
+        Call only after completed OAuth consent. Same-owner reconnect
+        updates in place. Cross-user transfer is forbidden by default and
+        permitted only when the existing owner is explicitly listed in
+        ``transfer_from_user_ids`` (stale development/test owners named by
+        operator policy); otherwise ``ValueError`` is raised and the
+        existing row is untouched. Lookup and write run in one immediate
+        transaction, so concurrent callbacks cannot race the partial
+        unique index (``status != 'revoked'``); revoked rows are left
+        untouched and do not block a new active row. Consent is not a
+        token refresh, so ``last_refreshed_at`` is preserved, never set.
+        """
+        now = utc_now()
+        now_text = serialize_timestamp(now)
+
+        async with self._database.transaction(immediate=True) as connection_obj:
+            cursor = await connection_obj.execute(
+                """
+                SELECT connection_id, user_id, google_account_id, google_email,
+                       encrypted_credentials, granted_scopes, status,
+                       created_at, updated_at, token_expiry, last_refreshed_at
+                FROM google_connections
+                WHERE google_account_id = ? AND status != 'revoked'
+                ORDER BY created_at ASC, connection_id ASC
+                LIMIT 1
+                """,
+                (connection.google_account_id,),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                await connection_obj.execute(
+                    """
+                    INSERT INTO google_connections (
+                        connection_id, user_id, google_account_id, google_email,
+                        encrypted_credentials, granted_scopes, status,
+                        created_at, updated_at, token_expiry, last_refreshed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        connection.id,
+                        connection.user_id,
+                        connection.google_account_id,
+                        connection.google_email,
+                        connection.encrypted_credentials,
+                        connection.granted_scopes,
+                        connection.status.value,
+                        serialize_timestamp(connection.created_at),
+                        now_text,
+                        serialize_timestamp(connection.token_expiry)
+                        if connection.token_expiry is not None
+                        else None,
+                        None,
+                    ),
+                )
+                return connection.model_copy(
+                    update={"updated_at": now, "last_refreshed_at": None}
+                )
+
+            existing = self._row_to_connection(row)
+            if (
+                existing.user_id != connection.user_id
+                and existing.user_id not in transfer_from_user_ids
+            ):
+                raise ValueError(
+                    "Google connection is owned by another user and "
+                    "cross-user transfer is not authorized"
+                )
+            await connection_obj.execute(
+                """
+                UPDATE google_connections
+                SET user_id = ?, google_email = ?, encrypted_credentials = ?,
+                    granted_scopes = ?, status = ?, updated_at = ?,
+                    token_expiry = ?, last_refreshed_at = ?
+                WHERE connection_id = ?
+                """,
+                (
+                    connection.user_id,
+                    connection.google_email,
+                    connection.encrypted_credentials,
+                    connection.granted_scopes,
+                    connection.status.value,
+                    now_text,
+                    serialize_timestamp(connection.token_expiry)
+                    if connection.token_expiry is not None
+                    else None,
+                    serialize_timestamp(existing.last_refreshed_at)
+                    if existing.last_refreshed_at is not None
+                    else None,
+                    existing.id,
+                ),
+            )
+            return GoogleConnection(
+                id=existing.id,
+                user_id=connection.user_id,
+                google_account_id=connection.google_account_id,
+                google_email=connection.google_email,
+                encrypted_credentials=connection.encrypted_credentials,
+                granted_scopes=connection.granted_scopes,
+                status=connection.status,
+                created_at=existing.created_at,
+                updated_at=now,
+                token_expiry=connection.token_expiry,
+                last_refreshed_at=existing.last_refreshed_at,
+            )
+
     async def get_by_id(
         self,
         connection_id: str,
@@ -150,20 +262,26 @@ class GoogleConnectionRepository:
     async def list_by_user(
         self,
         user_id: str,
+        *,
+        include_revoked: bool = False,
     ) -> list[GoogleConnection]:
-        """List all Google connections for a user."""
+        """List a user's connections, excluding revoked records by default.
+
+        Set include_revoked for lifecycle/error handling paths that must
+        distinguish a revoked connection from a user who never connected.
+        """
         async with self._database.connection() as connection_obj:
-            cursor = await connection_obj.execute(
-                """
+            query = """
                 SELECT connection_id, user_id, google_account_id, google_email,
                        encrypted_credentials, granted_scopes, status,
                        created_at, updated_at, token_expiry, last_refreshed_at
                 FROM google_connections
                 WHERE user_id = ?
-                ORDER BY created_at ASC, connection_id ASC
-                """,
-                (user_id,),
-            )
+            """
+            if not include_revoked:
+                query += " AND status != 'revoked'"
+            query += " ORDER BY created_at ASC, connection_id ASC"
+            cursor = await connection_obj.execute(query, (user_id,))
             rows = await cursor.fetchall()
         return [self._row_to_connection(row) for row in rows]
 

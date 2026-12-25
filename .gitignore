@@ -1,18 +1,29 @@
-# Environment and secrets
+# Environment files and secrets
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!**/.env.example
 
-# Python
+# Local application data and databases
+data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+
+# Python bytecode and test/tool caches
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
 .pytest_cache/
 .coverage
+.coverage.*
 htmlcov/
 .mypy_cache/
 .ruff_cache/
+.tox/
+.nox/
 
 # Virtual environments
 venv/
@@ -20,28 +31,29 @@ env/
 .venv/
 ENV/
 
-# Distribution
+# Packaging and build output
 dist/
 build/
 *.egg-info/
 
-# IDE
+# IDE and editor files
 .idea/
 .vscode/
 *.swp
 *.swo
 *~
 
-# OS
+# Operating system files
 .DS_Store
 Thumbs.db
 
-# Logs
+# Logs and runtime output
 *.log
 logs/
 
-# Docker
+# Docker local state and generated archives
 .docker/
+*.tar
 
 # Type stubs
 *.pyi

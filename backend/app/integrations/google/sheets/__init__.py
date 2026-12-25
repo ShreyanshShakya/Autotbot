@@ -5,6 +5,7 @@ from app.integrations.google.sheets.tools import (
     ListSpreadsheetsTool,
     ReadSheetRangeTool,
     SearchSheetDataTool,
+    WriteSheetRangeTool,
 )
 
 __all__ = [
@@ -12,4 +13,5 @@ __all__ = [
     "GetSpreadsheetMetadataTool",
     "ReadSheetRangeTool",
     "SearchSheetDataTool",
+    "WriteSheetRangeTool",
 ]
