@@ -65,6 +65,11 @@ class CalculatorTool(BaseTool):
         )
 
     @property
+    def supports_concurrent_execution(self) -> bool:
+        """This stateless local read can safely overlap with other calls."""
+        return True
+
+    @property
     def permission(self) -> ToolPermission:
         return ToolPermission.READ
 
@@ -255,6 +260,11 @@ class SystemInfoTool(BaseTool):
     @property
     def description(self) -> str:
         return "Get current system and application information."
+
+    @property
+    def supports_concurrent_execution(self) -> bool:
+        """This stateless local read can safely overlap with other calls."""
+        return True
 
     @property
     def permission(self) -> ToolPermission:
