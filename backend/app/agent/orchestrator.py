@@ -495,6 +495,13 @@ class AgentOrchestrator:
                         )
                         messages.append(tool_response)
 
+            if time.monotonic() >= execution_deadline:
+                raise AgentExecutionError(
+                    "Overall agent execution deadline exceeded",
+                    status=ExecutionStatus.ERROR,
+                    details={"iterations": iterations, "error_type": "ExecutionTimeout"},
+                )
+
             # Max iterations reached
             # If there are pending actions, status should be PENDING_APPROVAL
             # (max iterations reached takes precedence over pending approval)
