@@ -453,7 +453,9 @@ class AgentOrchestrator:
                                     "data": tool_result.data,
                                     "error": tool_result.error,
                                 },
+                                ensure_ascii=False,
                                 separators=(",", ":"),
+                                sort_keys=True,
                             ),
                         )
                         messages.append(tool_response)
