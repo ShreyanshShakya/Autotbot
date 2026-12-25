@@ -127,3 +127,45 @@ async def test_get_email_thread_caps_message_fetches_and_reports_omissions(
     assert len(_LargeThreadClient.requests) == 26
     fetched_ids = [path.rsplit("/", 1)[-1] for path, _ in _LargeThreadClient.requests[1:]]
     assert fetched_ids == [f"message-{index}" for index in range(15, 40)]
+
+
+@pytest.mark.asyncio
+async def test_get_email_caps_returned_body_and_attachment_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _LargeMessageClient(_Client):
+        async def get(self, path: str, **kwargs: Any) -> _Response:
+            self.__class__.requests.append((path, kwargs.get("params", {})))
+            encoded = base64.urlsafe_b64encode(b"0123456789").decode().rstrip("=")
+            return _Response({
+                "id": "message-large",
+                "threadId": "thread-large",
+                "payload": {
+                    "mimeType": "multipart/mixed",
+                    "headers": [{"name": "Subject", "value": "Large message"}],
+                    "parts": [
+                        {"mimeType": "text/plain", "body": {"data": encoded}},
+                        *[
+                            {
+                                "mimeType": "application/octet-stream",
+                                "filename": f"file-{index}.bin",
+                                "body": {"size": 1, "attachmentId": f"attachment-{index}"},
+                            }
+                            for index in range(25)
+                        ],
+                    ],
+                },
+            })
+
+    monkeypatch.setattr(gmail_tools, "GoogleApiClient", _LargeMessageClient)
+    tool = gmail_tools.GetEmailTool(Settings(), object(), "owner-7")
+
+    result = await tool.execute({"message_id": "message-large", "max_body_chars": 4})
+
+    assert result.success is True
+    assert result.data["body_text"] == "0123"
+    assert result.data["body_text_truncated"] is True
+    assert result.data["attachment_count"] == 25
+    assert len(result.data["attachments"]) == 20
+    assert result.data["attachments_truncated"] is True
+    assert _LargeMessageClient.requests[0][1]["format"] == "full"
