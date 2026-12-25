@@ -120,3 +120,16 @@ class TestEnvironmentDefaults:
         settings = Settings(app_env="production")
         assert settings.app_env == "production"
         assert not settings.is_development
+
+
+class TestConversationContextSettings:
+    def test_conversation_context_limits_have_safe_defaults(self) -> None:
+        settings = Settings()
+        assert settings.max_conversation_messages == 50
+        assert settings.max_conversation_bytes == 32768
+
+    def test_conversation_context_limits_reject_values_below_minimum(self) -> None:
+        with pytest.raises(ValueError):
+            Settings(max_conversation_messages=1)
+        with pytest.raises(ValueError):
+            Settings(max_conversation_bytes=1023)
