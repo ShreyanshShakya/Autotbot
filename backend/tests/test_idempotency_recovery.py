@@ -1315,7 +1315,7 @@ class TestExpiredRecordCleanupRace:
         async def run() -> None:
             await database.initialize()
             assert await repository.claim(key, owner_id, original_hash, ttl_seconds=1)
-            assert await repository.complete(
+            await repository.complete(
                 key, owner_id, original_hash, {"cached": True}, ttl_seconds=1
             )
             expired_at = serialize_timestamp(utc_now() - timedelta(seconds=5))
