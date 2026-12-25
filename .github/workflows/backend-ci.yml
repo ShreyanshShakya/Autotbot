@@ -74,3 +74,6 @@ jobs:
 
       - name: Run backend test suite
         run: pytest backend/tests
+
+      - name: Build production Docker image
+        run: docker build --pull --tag autobot-ci:${{ github.sha }} .
