@@ -50,6 +50,25 @@ class Settings(BaseSettings):
         description="Maximum UTF-8 bytes for a serialized tool result",
     )
 
+    llm_request_timeout_seconds: int = Field(
+        default=60,
+        ge=1,
+        le=300,
+        description="Maximum duration of one LLM API request in seconds",
+    )
+    tool_execution_timeout_seconds: int = Field(
+        default=30,
+        ge=1,
+        le=300,
+        description="Maximum duration of one automatically executed read-only tool in seconds",
+    )
+    overall_execution_timeout_seconds: int = Field(
+        default=300,
+        ge=1,
+        le=1800,
+        description="Maximum wall-clock duration of one agent execution in seconds",
+    )
+
     max_conversation_messages: int = Field(
         default=50,
         ge=2,
