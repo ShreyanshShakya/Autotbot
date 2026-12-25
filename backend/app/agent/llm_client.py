@@ -10,10 +10,10 @@ import httpx
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 from pydantic import BaseModel
 
-from app.core.config import Settings, get_settings
 from app.agent.trace_context import execution_trace_id
-from app.core.http_client import make_async_client
+from app.core.config import Settings, get_settings
 from app.core.exceptions import ConfigurationError, LLMError
+from app.core.http_client import make_async_client
 from app.tools.registry import get_registry
 
 logger = logging.getLogger(__name__)
