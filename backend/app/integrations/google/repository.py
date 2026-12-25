@@ -263,7 +263,7 @@ class GoogleConnectionRepository:
         self,
         user_id: str,
     ) -> list[GoogleConnection]:
-        """List all Google connections for a user."""
+        """List non-revoked Google connections for a user."""
         async with self._database.connection() as connection_obj:
             cursor = await connection_obj.execute(
                 """
@@ -271,7 +271,7 @@ class GoogleConnectionRepository:
                        encrypted_credentials, granted_scopes, status,
                        created_at, updated_at, token_expiry, last_refreshed_at
                 FROM google_connections
-                WHERE user_id = ?
+                WHERE user_id = ? AND status != 'revoked'
                 ORDER BY created_at ASC, connection_id ASC
                 """,
                 (user_id,),

@@ -333,11 +333,16 @@ class TestGoogleConnectionRepository:
 
         assert upserted.id != original.id
         assert upserted.status == GoogleConnectionStatus.CONNECTED
+
+        # The revoked record remains persisted but is excluded from default listing.
+        revoked = await repo.get_by_id(original.id, user_id=original.user_id)
+        assert revoked is not None
+        assert revoked.status == GoogleConnectionStatus.REVOKED
+
         connections = await repo.list_by_user(original.user_id)
-        assert {item.status for item in connections} == {
-            GoogleConnectionStatus.CONNECTED,
-            GoogleConnectionStatus.REVOKED,
-        }
+        assert len(connections) == 1
+        assert connections[0].id == upserted.id
+        assert connections[0].status == GoogleConnectionStatus.CONNECTED
 
     async def test_upsert_after_oauth_consent_concurrent_callbacks(
         self, repo: GoogleConnectionRepository
