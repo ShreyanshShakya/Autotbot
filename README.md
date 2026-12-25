@@ -48,7 +48,6 @@ These tasks require context switching between applications and manual data manip
 ##System Architecture
 
 flowchart TB
-
     U["User"] --> UI["Streamlit Frontend"]
 
     UI --> API["FastAPI Backend"]
