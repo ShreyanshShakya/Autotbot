@@ -119,10 +119,11 @@ class AgentOrchestrator:
         validated_history = self._validate_conversation_history(conversation_history or [])
 
         # Initialize conversation
+        current_user_message = LLMMessage(role="user", content=user_message)
         messages: list[LLMMessage] = [
             LLMMessage(role="system", content=get_system_prompt()),
             *validated_history,
-            LLMMessage(role="user", content=user_message),
+            current_user_message,
         ]
 
         # Get tool definitions from injected registry
@@ -157,8 +158,11 @@ class AgentOrchestrator:
                             ),
                         )
                     )
+                request_messages = self._trim_conversation_context(
+                    messages, current_user_message
+                )
                 response = await self._llm_client.chat_completion(
-                    messages=messages,
+                    messages=request_messages,
                     tools=tool_definitions if tool_definitions else None,
                     tool_choice=(
                         "none" if is_final_iteration else "auto"
@@ -644,6 +648,128 @@ class AgentOrchestrator:
             "Approval functionality will be implemented in the next milestone."
         )
         return False, reason
+
+    def _trim_conversation_context(
+        self,
+        messages: list[LLMMessage],
+        current_user_message: LLMMessage,
+    ) -> list[LLMMessage]:
+        """Build a bounded LLM request without mutating the full execution history.
+
+        System instructions and the current user request are mandatory. Older
+        messages are considered newest-first. Assistant tool-call envelopes and
+        all matching tool results are retained or discarded as one atomic unit;
+        orphaned or incomplete tool messages are never sent.
+        """
+        max_messages = self._settings.max_conversation_messages
+        max_bytes = self._settings.max_conversation_bytes
+
+        def message_size(message: LLMMessage) -> int:
+            payload = message.model_dump(exclude_none=True)
+            return len(
+                json.dumps(
+                    payload,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            )
+
+        sizes = [message_size(message) for message in messages]
+        required_indices = {
+            index
+            for index, message in enumerate(messages)
+            if message.role == "system" or message is current_user_message
+        }
+        if not any(
+            messages[index] is current_user_message for index in required_indices
+        ):
+            raise ValueError("Current user request is missing from conversation context")
+
+        def total_size(indices: set[int]) -> int:
+            count = len(indices)
+            return 2 + sum(sizes[index] for index in indices) + max(0, count - 1)
+
+        if len(required_indices) > max_messages or total_size(required_indices) > max_bytes:
+            raise ValueError(
+                "Required system instructions and current user request exceed "
+                "the configured conversation context limits"
+            )
+
+        # Parse the message stream into atomic units. Plain user/assistant
+        # messages are individual units; tool-call exchanges are indivisible.
+        units: list[list[int]] = []
+        index = 0
+        while index < len(messages):
+            message = messages[index]
+
+            if message.role == "system":
+                index += 1
+                continue
+
+            if message.role == "tool":
+                # A tool result without its assistant tool-call envelope is
+                # invalid context and must not be sent independently.
+                index += 1
+                continue
+
+            if message.role == "assistant" and message.tool_calls:
+                calls = message.tool_calls
+                expected_ids = [
+                    call.get("id") for call in calls if isinstance(call, dict)
+                ]
+                end = index + 1
+                result_ids: list[str | None] = []
+                while end < len(messages) and messages[end].role == "tool":
+                    result_ids.append(messages[end].tool_call_id)
+                    end += 1
+
+                if (
+                    len(expected_ids) == len(calls)
+                    and all(isinstance(call_id, str) and call_id for call_id in expected_ids)
+                    and len(set(expected_ids)) == len(expected_ids)
+                    and len(result_ids) == len(expected_ids)
+                    and set(result_ids) == set(expected_ids)
+                ):
+                    units.append(list(range(index, end)))
+                # Incomplete or malformed exchanges are dropped atomically.
+                index = end
+                continue
+
+            units.append([index])
+            index += 1
+
+        selected = set(required_indices)
+        selected_size = total_size(selected)
+        selected_count = len(selected)
+
+        # Prefer the most recent complete units while preserving chronology
+        # when the selected indices are reconstructed below.
+        candidates = sorted(units, key=lambda unit: unit[-1], reverse=True)
+        for unit in candidates:
+            additional_count = len(unit)
+            proposed_count = selected_count + additional_count
+            if proposed_count > max_messages:
+                continue
+
+            additional_bytes = sum(sizes[item] for item in unit)
+            proposed_size = selected_size + additional_bytes + additional_count
+            if proposed_size > max_bytes:
+                continue
+
+            selected.update(unit)
+            selected_count = proposed_count
+            selected_size = proposed_size
+
+        trimmed = [message for position, message in enumerate(messages) if position in selected]
+        if len(trimmed) < len(messages):
+            logger.debug(
+                "Trimmed LLM conversation context from %d messages/%d bytes to %d messages/%d bytes",
+                len(messages),
+                total_size(set(range(len(messages)))),
+                len(trimmed),
+                total_size(selected),
+            )
+        return trimmed
 
     def _validate_conversation_history(self, history: list[dict[str, Any]]) -> list[LLMMessage]:
         """Accept only plain-text user/assistant history supplied by the client.
