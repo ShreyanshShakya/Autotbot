@@ -62,6 +62,18 @@ class Settings(BaseSettings):
         le=300,
         description="Maximum duration of one LLM API request in seconds",
     )
+    llm_retry_attempts: int = Field(
+        default=1,
+        ge=0,
+        le=3,
+        description="Maximum additional attempts for transient LLM transport/API failures",
+    )
+    llm_retry_backoff_seconds: float = Field(
+        default=0.25,
+        ge=0.05,
+        le=2.0,
+        description="Base delay for bounded exponential backoff between LLM retries",
+    )
     tool_execution_timeout_seconds: int = Field(
         default=30,
         ge=1,
