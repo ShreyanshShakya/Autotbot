@@ -86,7 +86,7 @@ async def test_get_email_thread_returns_parsed_messages_and_is_read_only(
     assert result.data["messages"][0]["subject"] == "Thread subject"
     assert result.data["messages"][0]["body_text"] == "Thread message"
     assert result.data["messages_truncated"] is False
-    assert _Client.requests[0][1]["format"] == "metadata"
+    assert _Client.requests[0][1]["format"] == "minimal"
     assert len(_Client.requests) == 2
     assert _Client.requests[1][1]["format"] == "full"
 
