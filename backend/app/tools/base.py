@@ -113,6 +113,16 @@ class BaseTool(ABC):
         """Approval requirement for this tool."""
         return ToolApproval.NONE
 
+    @property
+    def supports_concurrent_execution(self) -> bool:
+        """Whether independent calls may safely overlap on this tool instance.
+
+        Opt in only when execution is read-only, reentrant, and independent
+        across calls in the same LLM tool-call batch. Shared mutable state,
+        request-scoped clients, and external side effects must remain opt-out.
+        """
+        return False
+
     @abstractmethod
     def get_schema(self) -> ToolSchema:
         """Get the complete tool schema for LLM function calling."""
