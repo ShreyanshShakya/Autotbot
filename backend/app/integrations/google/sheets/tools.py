@@ -495,7 +495,7 @@ class SearchSheetDataTool(BaseTool):
                 from urllib.parse import quote
                 escaped_title = title.replace("'", "''")
                 range_name = f"'{escaped_title}'!A1:{column_end}{max_rows}"
-                encoded_range = quote(range_name, safe="!:$")
+                encoded_range = quote(range_name, safe="!:$" + chr(39))
                 encoded_spreadsheet_id = quote(spreadsheet_id, safe="")
                 range_response = await client.get(
                     f"/sheets/v4/spreadsheets/{encoded_spreadsheet_id}/values/{encoded_range}",
