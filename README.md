@@ -109,7 +109,7 @@ tokens server-side. Google access and refresh tokens are not sent to the fronten
 | Google integration | Google OAuth 2.0, OIDC, Gmail, Calendar, Sheets APIs |
 | Security | JWT, PKCE, Fernet |
 | Tests and quality | pytest, pytest-asyncio, pytest-cov, Ruff, mypy |
-| Deployment | Docker, Docker Compose, reverse proxy / HTTPS |
+| Deployment | Docker backend image, HTTPS reverse proxy |
 
 ## Repository layout
 
@@ -221,6 +221,10 @@ The frontend listens on Streamlit's default local port unless configured
 otherwise. Set its backend base URL to the FastAPI service.
 
 ## Docker
+
+The repository currently includes a backend Dockerfile; it does not include a
+frontend Dockerfile or a checked-in Compose deployment file. Run the Streamlit
+frontend separately as described above, or provide your own deployment manifest.
 
 Build the backend image from the repository root:
 
