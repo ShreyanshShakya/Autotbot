@@ -295,5 +295,7 @@ for a given commit; a green test run should not be inferred from documentation.
 
 ## License and project context
 
+Autobot is released under the [MIT License](LICENSE). See the `LICENSE` file for the full terms.
+
 This project was developed as part of the UrSpayce AI Labs Tool-Using Agent
 for Workspace Operations assignment.
