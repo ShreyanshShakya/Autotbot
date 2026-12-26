@@ -1,18 +1,45 @@
-# Approval HTTP API (M1.2D)
+# Autobot HTTP API Reference
 
-The M1.2D HTTP API exposes the existing approval application layer
-(`ApprovalService` and `ExecutionCoordinator`) under `/api/v1`. Routes validate
-transport input, call the service or coordinator, and serialize responses; they do
-not write persistence records, reimplement lifecycle policy, or invoke tools directly.
+This document describes the current FastAPI HTTP surface under `/api/v1`, including
+authentication, chat, approvals, Google Workspace connections, and health checks.
+The approval lifecycle details below originated in milestone M1.2D; that label is
+historical and does not describe the full current application.
 
 - **Base path:** `/api/v1`
 - **Content type:** `application/json`
-- **Authentication:** JWT bearer authentication is required for protected approval, chat, and integration routes; `GET /api/v1/health` remains public.
+- **Authentication:** Protected chat, approval, and Workspace-connection routes require an Autobot JWT bearer token. Google sign-in and Workspace OAuth callbacks are provider redirects; the health route is public. Development token issuance is disabled outside development mode.
 - **Interactive docs:** `/docs`, `/redoc`, and the schema at `/openapi.json`
 - **Source:** `backend/app/api/` and `backend/app/main.py`
 
-For domain semantics, transaction boundaries, and failure handling see
-[`docs/approval-engine.md`](approval-engine.md).
+## Endpoint overview
+
+| Area | Method | Path | Authentication / purpose |
+|---|---|---|---|
+| Health | GET | `/api/v1/health` | Public liveness response |
+| OIDC sign-in | GET | `/api/v1/auth/google/authorize` | Starts Google sign-in; sets a per-flow browser-binding cookie |
+| OIDC callback | GET | `/api/v1/auth/google/callback` | Google redirect; validates state, nonce, browser binding, and ID token |
+| Session exchange | POST | `/api/v1/auth/exchange` | Exchanges a one-time OIDC handoff code for an Autobot bearer session |
+| Current user | GET | `/api/v1/auth/me` | Authenticated identity and role |
+| Logout | POST | `/api/v1/auth/logout` | Revokes the authenticated session |
+| Development token | POST | `/api/v1/auth/token` | Development only; disabled in staging/production |
+| Chat | POST | `/api/v1/chat` | Authenticated agent request; supports `Idempotency-Key` |
+| Conversation | GET | `/api/v1/chat/{conversation_id}` | Retrieves a conversation owned by the caller |
+| Approval | POST | `/api/v1/approvals` | Creates a pending approval request |
+| Pending approvals | GET | `/api/v1/approvals/pending` | Lists the caller's pending requests |
+| Approval detail | GET | `/api/v1/approvals/{approval_id}` | Retrieves an owned approval |
+| Approve / reject / execute | POST | `/api/v1/approvals/{approval_id}/approve`, `/reject`, `/execute` | Owner-only approval lifecycle actions |
+| Workspace consent | GET | `/api/v1/integrations/google/auth` | Authenticated redirect to Google's OAuth consent |
+| Workspace consent URL | POST | `/api/v1/integrations/google/authorize` | Authenticated request returning a short-lived authorization URL |
+| Workspace callback | GET | `/api/v1/integrations/google/callback` | Google redirect; validates OAuth state and persists encrypted credentials |
+| Google connections | GET | `/api/v1/integrations/google/connections` | Lists the caller's connected accounts |
+| Disconnect Google | DELETE | `/api/v1/integrations/google/connections/{connection_id}` | Disconnects only a connection owned by the caller |
+
+The table is an endpoint index, not a complete schema reference. Use the live
+OpenAPI document for exact request/response schemas and status codes.
+
+For approval-domain semantics, transaction boundaries, and failure handling see
+[`docs/approval-engine.md`](approval-engine.md). For security boundaries and abuse
+cases see [the threat model](threat-model.md).
 
 ## Authentication and Session Lifecycle
 
@@ -54,11 +81,13 @@ Routes obtain these shared instances through `get_approval_service` and
 per-request database connection or constructs a service/coordinator. Tests can
 replace the dependencies with `app.dependency_overrides`.
 
-The default application registers the built-in mock tools (`calculate`,
+The built-in fallback registry includes mock tools (`calculate`,
 `get_system_info`, `create_note`). `calculate` and `get_system_info` are `READ`/`NONE`
 tools and are rejected by approval creation with `409 tool_policy_error`; `create_note`
 is `WRITE`/`HUMAN` and is usable with the approval workflow. It simulates note creation
-and does not contact external services.
+and does not contact external services. When Google Workspace integration is configured,
+the authenticated chat flow builds a user-scoped registry for the connected account;
+the available tools depend on that user's connection state and granted scopes.
 
 ## Data Model
 
