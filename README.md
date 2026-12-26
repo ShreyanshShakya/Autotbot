@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/ShreyanshShakya/Autotbot/actions/workflows/backend-ci.yml/badge.svg?branch=master)](https://github.com/ShreyanshShakya/Autotbot/actions/workflows/backend-ci.yml)
 
+> **Live deployment:** [Open Autobot](https://autobot-demo.indiasouthcentral.cloudapp.azure.com)
+
 Autobot is a tool-using AI workspace assistant. Users interact through a Streamlit
 frontend; a FastAPI backend authenticates requests, plans tool calls with an LLM,
 enforces permissions and approval requirements, and connects to Google Workspace.
