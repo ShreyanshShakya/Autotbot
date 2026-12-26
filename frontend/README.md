@@ -1,4 +1,10 @@
-# Autobot Frontend — Streamlit (M3.3)
+# Autobot Frontend — Streamlit
+
+> **Milestone note:** M3.3 is the historical milestone in which the Streamlit frontend
+> foundation was delivered. The feature list below records that milestone and later
+> frontend additions; it is not a complete summary of the current backend/API surface.
+> See the [root README](../README.md) for the current product overview and
+> [API reference](../docs/api.md) for current backend endpoints.
 
 This directory contains the Streamlit frontend foundation for the
 [Autobot](..) Secure AI Workspace Agent.
